@@ -1,0 +1,12 @@
+name: astrbot_plugin_emotion_memory
+display_name: AI 伙伴情绪与长短记忆中枢
+desc: 六轴情绪、分人信任与衰减记忆，支持主备判分、离线短句判分、判分健康统计及城市生活双向联动。
+author: QAQ
+version: 1.3.2
+repo: https://github.com/lQAQl1230/astrbot_plugin_emotion_memory
+views:
+  - name: emotion_panel
+    target: plugin_page
+    title: 情绪与记忆控制台
+    description: 实时六轴心情曲线、判分理由小抄、情绪记忆管理（一键淡忘/永久记住）、基准线安全滑块与人工干预按钮
+    version: 1

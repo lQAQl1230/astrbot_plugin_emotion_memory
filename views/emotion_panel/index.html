@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f3f6ef">
+  <title>情绪与记忆小窗</title>
+  <script>
+    if (location.pathname === '/' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && ['8766', '8767', '8768'].includes(location.port)) {
+      location.replace('/panel/' + location.search + location.hash);
+    }
+  </script>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js?v=1.3.2" defer></script>
+</head>
+<body>
+  <main id="app-shell" class="app-shell">
+    <header class="topbar">
+      <div class="compact-identity"><span class="title-motif" aria-hidden="true">☘</span><strong id="companion-name">哈基米</strong></div>
+      <span id="mood-badge" class="pill">心境待更新</span>
+      <span id="compact-weather" class="weather-pill">未连城市时钟</span>
+      <span id="compact-summary">正在连接情绪引擎</span>
+      <button id="toggle-window" type="button" aria-expanded="true" aria-controls="widget-content">收起成一条</button>
+    </header>
+    <div id="widget-content">
+      <div class="window-tools">
+        <strong class="panel-title">情绪与记忆小窗 <small>听见心情的来处</small></strong>
+        <label>伙伴切换<select id="character-select" aria-label="快速切换本地伙伴实例"><option value="hajimi">哈基米 · 8766</option><option value="dafeiyu">大肥鱼 · 8767</option><option value="gpt">GPT · 8768</option></select></label>
+        <label>角色<input id="character" list="character-options" value="hajimi" maxlength="100" autocomplete="off"><datalist id="character-options"><option value="hajimi">哈基米</option><option value="dafeiyu">大肥鱼</option><option value="gpt">GPT</option></datalist></label>
+        <label class="engine-field">引擎地址<input id="engine-url" type="url" placeholder="自动：同源 /api → 127.0.0.1:8766" autocomplete="off"></label>
+        <span id="source-badge" class="pill" role="status">正在连接</span>
+        <button id="enabled-toggle" type="button" aria-pressed="false">总开关 · 等待状态</button>
+        <button id="calm" type="button">恢复平稳</button>
+        <label>当前说话人<select id="speaker"><option value="">所有说话人</option></select></label>
+        <button id="unlock-trust" type="button">解除信任停跌锁</button>
+        <button id="refresh" type="button">刷新</button>
+        <label class="check-row"><input id="demo-mode" type="checkbox">离线 Preview Demo</label>
+      </div>
+      <p id="connection-detail" class="connection-detail">正在依次尝试候选引擎地址…</p>
+      <div id="action-status" class="action-status" role="status" aria-live="polite">连接后每 15 秒自动更新；正在编辑的设定会保留。</div>
+      <nav class="tabs" role="tablist" aria-label="情绪面板页签">
+        <button id="radar-tab" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="tab-radar" tabindex="0">情绪雷达与参谋小抄</button>
+        <button id="memory-tab" class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-memory" tabindex="-1">情绪记忆与基准安全设定</button>
+      </nav>
+      <section id="tab-radar" class="tab-panel" role="tabpanel" aria-labelledby="radar-tab">
+        <div class="radar-layout">
+          <section class="card"><div class="section-heading"><h2>六轴实时状态</h2><span id="updated-at" class="subtle">等待更新</span></div><p class="hint">双向轴从基准向两侧生长，单向轴从 0 积累；虚线均为回归基准。</p><div id="axes" class="axis-list"></div></section>
+          <div class="side-stack">
+            <section class="card"><h2>信任感滤镜</h2><p class="hint">分数与安全底线独立显示；停跌锁触发后可为指定说话人解锁。</p><div id="speakers" class="speaker-list"></div></section>
+            <section class="card preview-card"><div class="section-heading"><h2>当前体感 · 注入预览</h2><span id="preview-count" class="pill">0 / 150 字</span></div><p id="subconscious-preview" class="preview-text"></p><p class="hint">只读预览 · 随情绪状态更新</p></section>
+          </div>
+          <section class="card wide judge-health" aria-labelledby="health-title">
+            <div class="section-heading"><h2 id="health-title">情绪判分健康</h2><span id="health-queue" class="pill"></span></div>
+            <p class="hint" id="health-models"></p>
+            <div id="judge-guide" hidden><p id="guide-note" role="status"></p><button type="button" id="guide-config">选择判分模型</button> <button type="button" id="guide-later">稍后设置</button></div>
+            <div id="health-periods" role="group" aria-label="统计范围"></div>
+            <div id="health-details"></div>
+            <small class="subtle" id="health-foot"></small>
+          </section>
+          <section class="card wide"><div class="section-heading"><h2>参谋判分理由小抄</h2><span class="subtle">最近判分 · 新的在前</span></div><p class="hint">原话 → 小模型理由 → 实际改动。委屈是被压着，生气是往外顶。</p><ol id="judge-logs" class="judge-timeline"></ol></section>
+          <section class="card wide"><div class="section-heading"><h2>情绪趋势历史曲线</h2><span class="subtle">数值随时间变化</span></div><div id="trend-controls" class="trend-controls" aria-label="选择可见曲线"></div><div class="chart-wrap"><canvas id="trend-chart" role="img" aria-label="五轴情绪趋势曲线，横轴为时间，纵轴为数值"></canvas></div><p id="trend-description" class="hint"></p></section>
+        </div>
+      </section>
+      <section id="tab-memory" class="tab-panel" role="tabpanel" aria-labelledby="memory-tab" hidden>
+        <div class="settings-grid">
+          <section id="memory-overview-card" class="card wide" aria-labelledby="memory-overview-title">
+            <div class="section-heading"><h2 id="memory-overview-title">记忆系统概览</h2><span class="subtle">当前角色 · 全部记忆</span></div>
+            <div id="memory-overview-kpis" class="overview-kpis"></div>
+            <div class="overview-charts">
+              <div><h3>记忆强度分布</h3><div id="overview-strength" class="overview-bars"></div></div>
+              <div><h3>情绪类型分布</h3><div id="overview-emotions" class="overview-bars"></div></div>
+            </div>
+            <h3>说话人分布</h3><div id="overview-speakers" class="overview-speakers"></div>
+          </section>
+          <section class="card wide"><div class="section-heading"><h2>情绪长短记忆</h2><span id="memory-count" class="pill" role="status">0 条</span></div>
+            <div class="memory-toolbar">
+              <label class="memory-search-label" for="memory-search">搜索记忆<input id="memory-search" type="search" placeholder="摘要、起因、情绪标签或说话人" autocomplete="off"></label>
+              <div class="button-row">
+                <button id="toggle-add-memory" type="button" aria-expanded="false" aria-controls="memory-editor">＋ 手动记一条</button>
+                <button id="clear-memories" type="button" class="danger" data-mutation>清空非永久</button>
+                <button id="export-memories" type="button">导出 JSON</button>
+              </div>
+            </div>
+            <div id="memory-filters" class="memory-filters" role="group" aria-label="按记忆生命周期筛选"></div>
+            <form id="memory-editor" class="memory-editor" aria-labelledby="memory-editor-title" hidden>
+              <h3 id="memory-editor-title" class="wide">新增记忆</h3>
+              <label>说话人<input id="memory-speaker" list="memory-speaker-options" maxlength="100" required><datalist id="memory-speaker-options"></datalist></label>
+              <label>情绪标签<select id="memory-emotion"><option>愉悦</option><option>安心</option><option>低落</option><option>烦躁</option><option>委屈</option><option>生气</option><option>疲惫</option><option>倾诉</option></select></label>
+              <label>记忆深度<select id="memory-tier"><option value="low">瞬时印象 · 24h</option><option value="mid">中期挂念 · 72h</option><option value="high">深刻印记 · 336h</option></select></label>
+              <label class="wide">记忆摘要（必填，最多 120 字）<input id="memory-summary" maxlength="120" required></label>
+              <label class="wide">起因备注（可选）<textarea id="memory-reason" rows="3"></textarea></label>
+              <label class="check-row wide"><input id="memory-pinned" type="checkbox">锁死永久珍藏</label>
+              <div class="button-row wide"><button id="save-memory" class="primary" type="submit">保存记忆</button><button id="cancel-memory-editor" type="button">取消</button><span class="hint">离线 Demo 可试填；保存不会写入后端。</span></div>
+            </form>
+            <div id="memories" class="memory-grid"></div>
+          </section>
+          <section class="card"><h2>基准回归点 · 安全范围</h2><p class="hint">禁止越过引擎给出的上下限。这里调整的是回归点，不会直接覆盖当下情绪。</p><form id="baseline-form"><div id="baseline-sliders" class="baseline-list"></div><button id="save-baselines" class="primary" type="submit">保存基准回归点</button><span id="baseline-dirty" class="hint"></span></form></section>
+          <section class="card"><h2>省流调度参数</h2><p class="hint">主动关怀默认关闭。修改后保存生效，离线示例不会写入后端。</p><form id="settings-form" class="settings-form">
+            <label class="check-row"><input id="settings-enabled" type="checkbox">启用情绪与记忆引擎</label>
+            <label class="check-row"><input id="enable-memory-recall" type="checkbox" checked>开启回忆文本注入（「想起：…」片段；与 LivingMemory 等同开时可关闭以防重复回忆）</label>
+            <label>打包轮数 <input id="batch-turns" type="number" min="2" max="3" step="1" required><small>累积多少轮后交给参谋判断（安全范围 2～3 轮）</small></label>
+            <label>停顿兜底秒数 <input id="idle-flush-seconds" type="number" min="1" step="1" required><small>聊天停顿后，等待多久处理未满一包的消息</small></label>
+            <label>建议冷却秒数 <input id="inject-cooldown-seconds" type="number" min="0" step="1" required><small>两次体感注入之间的最短间隔</small></label>
+            <label class="check-row"><input id="enable-proactive-care" type="checkbox">允许主动关怀（默认关闭）</label>
+            <div class="button-row"><button id="save-settings" class="primary" type="submit">保存调度参数</button><span id="settings-dirty" class="hint"></span></div>
+          </form></section>
+          <section id="judge-probe-card" class="card wide" aria-labelledby="judge-probe-title">
+            <h2 id="judge-probe-title">参谋小模型 · 导入与连通检测</h2>
+            <p class="hint">留空可复用当前主对话模型；也可直接手填任意 Provider ID。试测不会保存未导入的模型选择。</p>
+            <p class="hint">在 AstrBot 的模型提供商中添加千问、DeepSeek、Ollama 或兼容接口，再刷新列表。更换模型时先发送固定例句，检测通过才保存。启用备用后，主用失败时备用会收到同一段判分上下文。主备均不可用时仅对明确短句进行本地判分。</p>
+            <div class="judge-probe-fields">
+              <label>可选小模型<select id="judge-provider-select"><option value="">留空（复用当前主对话模型）</option></select></label>
+              <label>备用判分模型 ID<input id="judge-fallback" list="fallback-list" autocomplete="off" placeholder="留空则重试主模型"><datalist id="fallback-list"></datalist><small>失败且允许重试时调用，下一批恢复主模型。</small></label>
+              <label>Provider ID<input id="judge-provider-id" type="text" autocomplete="off" placeholder="留空复用主对话模型"></label>
+            </div>
+            <div class="button-row"><button id="refresh-providers" type="button">刷新模型列表</button><button id="save-judge-provider" type="button" class="primary" data-mutation>检测并保存模型</button></div>
+            <p id="judge-provider-status" class="hint" role="status">连接后自动读取可选模型；读取失败仍可手填 ID。</p>
+            <label class="judge-sample-label">试测例句<input id="test-judge-sample" type="text" value="外面下大雨了，还好记得带热可可回来给你。"></label>
+            <div class="button-row"><button type="button" id="test-backup" data-mutation>单测备用模型</button><button id="run-judge-test" type="button" data-mutation>检测小模型判分</button></div>
+            <div id="judge-test-result" class="judge-test-result" role="status" aria-live="polite"><p class="hint">尚未检测。本次仅作试测，未改动真实情绪与记忆。</p></div>
+          </section>
+        </div>
+      </section>
+    </div>
+  </main>
+  <noscript>请启用 JavaScript 查看情绪面板。所有资源均为本地文件，无需外部 CDN。</noscript>
+</body>
+</html>

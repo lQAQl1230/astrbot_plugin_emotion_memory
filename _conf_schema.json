@@ -1,0 +1,117 @@
+{
+  "character_id": {
+    "description": "当前实例对应的角色 ID（如 hajimi / dafeiyu / gpt，用于隔离状态与只读读取城市作息）",
+    "type": "string",
+    "default": "hajimi"
+  },
+  "display_name": {
+    "description": "角色展示名称",
+    "type": "string",
+    "default": "哈基米"
+  },
+  "enable_emotion_hub": {
+    "description": "总开关：关闭后停止后台算分与提示词注入，可随时一键掐掉",
+    "type": "bool",
+    "default": true
+  },
+  "enable_memory_recall": {
+    "description": "是否在对话提示中加入应景的情绪回忆。关闭后仍记录情绪记忆，并按原有寿命衰减。与 LivingMemory 等通用记忆插件一起使用时可关闭",
+    "type": "bool",
+    "default": true
+  },
+  "judge_provider_id": {
+    "description": "后台参谋小模型 Provider ID（推荐填写极速 Flash 模型 ID，0 显存占用；留空则复用当前对话模型）",
+    "type": "string",
+    "default": ""
+  },
+  "batch_turns": {
+    "description": "方案①省流打包：每累积多少轮有效对话统一让参谋小模型评估一次（建议 2~3）",
+    "type": "int",
+    "default": 2
+  },
+  "idle_flush_seconds": {
+    "description": "停顿兜底秒数：有未评对话时停顿超过该秒数自动结算（默认 25 秒）",
+    "type": "int",
+    "default": 25
+  },
+  "inject_cooldown_seconds": {
+    "description": "体感描述冷却时间（秒）。情绪记忆仍按每条新消息重新匹配",
+    "type": "int",
+    "default": 90
+  },
+  "max_inject_chars": {
+    "description": "每次注入主模型的硬性总字数上限（含当下体感与应景情绪记忆，默认 ≤ 150 字）",
+    "type": "int",
+    "default": 150
+  },
+  "emotion_impact_scale": {
+    "description": "聊天对六轴情绪的影响倍率（0.5 到 1.5）。城市事件未单独设定时同样使用这个倍率，信任变化独立计算",
+    "type": "float",
+    "default": 1.0
+  },
+  "city_emotion_impact_scale": {
+    "description": "城市事件对原始六轴情绪变化的独立倍率。0 跟随原有设置，1.0 为城市事件原始力度，最高 1.5",
+    "type": "float",
+    "default": 0.0
+  },
+  "single_step_fuse_threshold": {
+    "description": "单次变动熔断阈值：任一轴单次变化幅度超过该值时自动砍半（防止一句话直接干成黑化）",
+    "type": "int",
+    "default": 14
+  },
+  "trust_floor": {
+    "description": "信任感安全下限（硬保护底线，默认 25）",
+    "type": "int",
+    "default": 25
+  },
+  "trust_drop_lock_streak": {
+    "description": "连续多少次负面信任判分后自动触发「停跌保护锁」（需人工解除或复位）",
+    "type": "int",
+    "default": 3
+  },
+  "city_life_url": {
+    "description": "城市生活插件共享引擎地址（只读天气与休息时钟，绝不修改任何行程；留空则不联动）",
+    "type": "string",
+    "default": "http://127.0.0.1:8765"
+  },
+  "enable_panel_server": {
+    "description": "是否开启本地独立控制台 HTTP 服务（127.0.0.1）",
+    "type": "bool",
+    "default": true
+  },
+  "panel_port": {
+    "description": "独立控制台端口（默认 8766，避免与城市生活 8765 冲突）",
+    "type": "int",
+    "default": 8766
+  },
+  "enable_proactive_care": {
+    "description": "低情绪主动发起对话开关（试跑期默认关闭，防骚扰；开启后仍受每日限频与无人回应自动停发约束）",
+    "type": "bool",
+    "default": false
+  },
+  "proactive_daily_max": {
+    "description": "主动发起对话每日最多条数",
+    "type": "int",
+    "default": 1
+  },
+  "proactive_cooldown_minutes": {
+    "description": "主动发起对话最短冷却分钟数（默认 360 分钟）",
+    "type": "int",
+    "default": 360
+  },
+  "proactive_target_session": {
+    "description": "低情绪主动发起对话的目标会话（留空则仅记录不外发）",
+    "type": "string",
+    "default": ""
+  },
+  "judge_timeout_seconds": {
+    "description": "参谋小模型调用超时时间（秒）；每次请求单独计时，空闲时失败最多重试一次",
+    "type": "int",
+    "default": 30
+  },
+  "judge_fallback_id": {
+    "description": "备用判分模型 ID。仅在允许重试时接管，留空则重试原模型。",
+    "type": "string",
+    "default": ""
+  }
+}
