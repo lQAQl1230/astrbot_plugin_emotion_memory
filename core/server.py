@@ -1,5 +1,4 @@
 import json
-import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
@@ -10,7 +9,16 @@ import mimetypes
 from .models import AXES_SPEC, TIER_DELTAS
 
 
-_LOG = logging.getLogger(__name__)
+try:
+    from astrbot.api import logger as _LOG
+except ImportError:
+    class _NullLogger:
+        def debug(self, *args, **kwargs): pass
+        def info(self, *args, **kwargs): pass
+        def warning(self, *args, **kwargs): pass
+        def error(self, *args, **kwargs): pass
+        def exception(self, *args, **kwargs): pass
+    _LOG = _NullLogger()
 _DEFAULT_JUDGE_SAMPLE = "外面下大雨了，还好记得带热可可回来给你。"
 _LOOPBACK_ORIGIN = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$")
 
