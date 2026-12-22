@@ -1,4 +1,11 @@
 import json
+try:
+    from astrbot.api import logger as _plugin_logger
+except ImportError:
+    class _NullLogger:
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+    _plugin_logger = _NullLogger()
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
@@ -9,16 +16,7 @@ import mimetypes
 from .models import AXES_SPEC, TIER_DELTAS
 
 
-try:
-    from astrbot.api import logger as _LOG
-except ImportError:
-    class _NullLogger:
-        def debug(self, *args, **kwargs): pass
-        def info(self, *args, **kwargs): pass
-        def warning(self, *args, **kwargs): pass
-        def error(self, *args, **kwargs): pass
-        def exception(self, *args, **kwargs): pass
-    _LOG = _NullLogger()
+_LOG = _plugin_logger
 _DEFAULT_JUDGE_SAMPLE = "外面下大雨了，还好记得带热可可回来给你。"
 _LOOPBACK_ORIGIN = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$")
 
@@ -202,7 +200,10 @@ class EmotionHTTPServer:
                     deltas = body.get("deltas")
                     if not isinstance(reason, str) or not reason.strip() or len(reason) > 40:
                         raise ValueError("reason")
-                    if not isinstance(deltas, list) or not 1 <= len(deltas) <= 4:
+                    note = body.get("memory_note")
+                    memory_only = (body.get("event_type") in ("wardrobe", "home_ritual", "shop")
+                                   and isinstance(note, str) and bool(note.strip()) and len(note) <= 120)
+                    if not isinstance(deltas, list) or len(deltas) > 4 or (not deltas and not memory_only):
                         raise ValueError("deltas")
                     for entry in deltas:
                         if not isinstance(entry, dict):
@@ -218,8 +219,9 @@ class EmotionHTTPServer:
                         raise ValueError("event_type or memory_note")
                     if type(soothing) is not bool or not isinstance(excerpt, str):
                         raise ValueError("soothing or excerpt")
+                    life_tag = str(body.get("life_tag") or "").strip()
                     engine.apply_life_event(event_type, reason.strip(), deltas,
-                                            memory_note, soothing, excerpt)
+                                            memory_note, soothing, excerpt, life_tag=life_tag)
                     return engine.get_state(speaker)
                 if path == "/settings":
                     patch = body.get("patch")

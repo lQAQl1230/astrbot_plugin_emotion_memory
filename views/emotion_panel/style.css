@@ -20,3 +20,8 @@
 .health-item{background:#ffffffaf;border:1px solid var(--line);font-size:13px}
 #health-foot{display:block;line-height:1.7}
 @media(max-width:620px){#health-details{grid-template-columns:1fr}.health-item{flex-direction:row;justify-content:space-between}.health-period{padding:7px;font-size:11px}.health-period strong{font-size:1rem}#health-periods{gap:4px}}
+
+.life-tag-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; }
+.chip-btn { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(120,120,120,.25); background: transparent; cursor: pointer; }
+.chip-btn.is-active { background: rgba(91,137,168,.16); border-color: rgba(91,137,168,.55); font-weight: 600; }
+.life-tag-pill { background: rgba(181,107,122,.14); color: #7c3f4d; }

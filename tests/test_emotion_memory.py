@@ -774,6 +774,15 @@ class HTTPTests(TempEngine, unittest.TestCase):
                 self.request(f"/api/memory/{action}", {}, {"Origin": "http://example.invalid"})
             self.assertEqual(raised.exception.code, 403)
 
+    def test_memory_only_events(self):
+        body = {"event_type":"shop", "reason":"熟客店", "deltas":[], "memory_note":"带了一袋曲奇"}
+        for kind in ("shop","wardrobe","home_ritual"):
+            self.request("/actions/life_event", {**body,"event_type":kind,"memory_note":kind})
+        for invalid in ({"event_type":"other"},{"memory_note":"  "},{"memory_note":"长"*121}):
+            with self.assertRaises(HTTPError) as raised:
+                self.request("/actions/life_event", {**body,**invalid})
+            self.assertEqual(raised.exception.code, 400)
+
     def test_life_event_endpoint_and_validation(self):
         body = {"event_type": "weather", "reason": "遇到暴雨", "deltas": [
             {"axis": "valence", "dir": "down", "tier": "mid"},

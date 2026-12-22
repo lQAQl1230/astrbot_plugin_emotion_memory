@@ -25,7 +25,7 @@ _NAME = "astrbot_plugin_emotion_memory"
 _COLLECTED = f"{_NAME}.collected"
 
 
-@register(_NAME, "老板QAQ", "AI 伙伴情绪与长短记忆中枢", "1.3.2", "")
+@register(_NAME, "老板QAQ", "AI 伙伴情绪与长短记忆中枢（v1.5.1 情境记忆标签 + 温度回温缓释）", "1.5.1", "")
 class EmotionMemoryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None) -> None:
         super().__init__(context, config)
@@ -281,9 +281,11 @@ class EmotionMemoryPlugin(Star):
             self.engine.compose_injection, speaker, event.get_message_str() or ""
         )
         if injection:
-            request.system_prompt = "\n\n".join(filter_text for filter_text in (
-                (request.system_prompt or "").rstrip(), injection
-            ) if filter_text)
+            from astrbot.core.agent.message import TextPart
+            part = TextPart(text=injection)
+            mark = getattr(part, "mark_as_temp", None) or getattr(part, "make_as_temp", None)
+            if mark and hasattr(request, "extra_user_content_parts"):
+                request.extra_user_content_parts.append(mark())
 
     @filter.on_llm_response()
     async def collect_emotion(self, event: AstrMessageEvent, response: LLMResponse) -> None:

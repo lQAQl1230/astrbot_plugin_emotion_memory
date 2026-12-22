@@ -514,10 +514,13 @@
     return filter === 'all' || (filter === 'pinned' ? Boolean(memory.pinned) : !memory.pinned && memoryTier(memory) === filter);
   }
 
+  let lifeTagFilter = 'all';
+
   function filteredMemories() {
     const keyword = $('memory-search').value.trim().toLocaleLowerCase();
     return list(state?.memories).filter((memory) => matchesMemoryFilter(memory, memoryFilter)
-      && [memory.summary, memory.reason, memory.emotion_tag, memory.speaker_name, memory.speaker_id]
+      && (lifeTagFilter === 'all' || (memory.life_tag || 'chat') === lifeTagFilter)
+      && [memory.summary, memory.reason, memory.emotion_tag, memory.life_tag_label, memory.speaker_name, memory.speaker_id]
         .some((value) => String(value ?? '').toLocaleLowerCase().includes(keyword)));
   }
 
@@ -580,6 +583,10 @@
   function renderMemories() {
     const fragment = document.createDocumentFragment();
     const allMemories = list(state.memories);
+    const avail = list(state?.available_life_tags);
+    if (lifeTagFilter !== 'all' && !avail.some((t) => t && t.tag === lifeTagFilter)) {
+      lifeTagFilter = 'all';
+    }
     const memories = filteredMemories();
     $('memory-count').textContent = `${memories.length} / ${allMemories.length} 条`;
     $('export-memories').title = '导出当前筛选和搜索结果';
@@ -588,11 +595,42 @@
       button.textContent = `${memoryFilters.find(([filter]) => filter === key)[1]} · ${allMemories.filter((memory) => matchesMemoryFilter(memory, key)).length}`;
       button.setAttribute('aria-pressed', String(key === memoryFilter));
     }
+    let tagBar = $('memory-life-tags');
+    if (!tagBar && $('memory-filters')) {
+      tagBar = make('div', 'life-tag-chips');
+      tagBar.id = 'memory-life-tags';
+      $('memory-filters').after(tagBar);
+    }
+    if (tagBar) {
+      if (avail.length > 1) {
+        tagBar.hidden = false;
+        const chips = [
+          make('button', `chip-btn${lifeTagFilter === 'all' ? ' is-active' : ''}`, `全部来源 · ${allMemories.length}`),
+          ...avail.map((t) => {
+            const b = make('button', `chip-btn${lifeTagFilter === t.tag ? ' is-active' : ''}`, `${t.icon || ''} ${t.label} · ${t.count}`);
+            b.type = 'button';
+            b.onclick = () => { lifeTagFilter = t.tag; renderMemories(); };
+            return b;
+          }),
+        ];
+        chips[0].type = 'button';
+        chips[0].onclick = () => { lifeTagFilter = 'all'; renderMemories(); };
+        tagBar.replaceChildren(...chips);
+      } else {
+        lifeTagFilter = 'all';
+        tagBar.hidden = true;
+        tagBar.replaceChildren();
+      }
+    }
     for (const memory of memories) {
       const tier = memoryTiers[memoryTier(memory)];
       const card = make('article', `memory-card${memory.pinned ? ' is-pinned' : ''}`);
       const heading = make('div', 'section-heading');
-      heading.append(make('span', 'pill tier-pill', memory.pinned ? '永久珍藏' : tier.label), make('span', 'pill emotion-pill', memory.emotion_tag || '未分类'), make('span', 'memory-meta', `${memory.speaker_name || memory.speaker_id || '未知说话人'} · ${timeLabel(memory.created_at)}`));
+      heading.append(make('span', 'pill tier-pill', memory.pinned ? '永久珍藏' : tier.label), make('span', 'pill emotion-pill', memory.emotion_tag || '未分类'));
+      if (memory.life_tag && memory.life_tag !== 'chat' && memory.life_tag_label) {
+        heading.append(make('span', 'pill life-tag-pill', `${memory.life_tag_icon || ''} ${memory.life_tag_label}`.trim()));
+      }
+      heading.append(make('span', 'memory-meta', `${memory.speaker_name || memory.speaker_id || '未知说话人'} · ${timeLabel(memory.created_at)}`));
       const strength = make('div', 'strength-track'); strength.setAttribute('aria-hidden', 'true');
       const percent = memory.pinned ? 100 : clamp(memory.strength, 0, 100);
       const fill = make('div', `strength-fill ${percent >= 60 ? 'healthy' : percent >= 25 ? 'fading' : 'critical'}`); fill.style.width = `${percent}%`; strength.append(fill);

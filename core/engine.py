@@ -9,8 +9,9 @@ from typing import Any
 from uuid import uuid4
 
 from .models import (
-    AXES_SPEC, JUDGEMENT_TARGETS, TIER_DELTAS, TRUST_SPEC, TTL_HOURS, EmotionMemoryItem,
-    JudgeLogEntry, SpeakerRelation, TrendPoint, axis_direction_for_tag, clamp, emotion_tag_for,
+    AXES_SPEC, JUDGEMENT_TARGETS, LIFE_TAGS, TIER_DELTAS, TRUST_SPEC, TTL_HOURS,
+    EmotionMemoryItem, JudgeLogEntry, SpeakerRelation, TrendPoint,
+    axis_direction_for_tag, clamp, emotion_tag_for, infer_life_tag,
 )
 from .storage import JsonStorage
 from . import health
@@ -103,6 +104,9 @@ class EmotionEngine:
         }
         self.memories = [EmotionMemoryItem(**item) for item in saved.get("memories", [])]
         self.health_buckets = saved.get("health_buckets", {})
+        self.comfort = saved.get("comfort", {})
+        if not isinstance(self.comfort, dict):
+            self.comfort = {}
         self.inbox = saved.get("judge_inbox", {})
         self.queue_stats = saved.get("queue_stats", {})
         self.occurrences = saved.get("occurrences", {})
@@ -181,6 +185,7 @@ class EmotionEngine:
                 "memories": [asdict(item) for item in self.memories], "judge_logs": self.judge_logs,
                 "trend": self.trend, "proactive": self.proactive,
                 "health_buckets": self.health_buckets, "judge_inbox": self.inbox, "queue_stats": self.queue_stats,
+                "comfort": self.comfort,
                 "occurrences": {m.id: self.occurrences[m.id] for m in self.memories if m.id in self.occurrences},
             })
 
@@ -442,6 +447,7 @@ class EmotionEngine:
                 self.axes["anger"] *= .60
                 self.axes["valence"] = self._move(self.axes["valence"], 4.)
                 self.axes["calmness"] = self._move(self.axes["calmness"], 4.)
+                self._learn_comfort(before, "安慰")
             applied.update(
                 (axis, round(value - before[axis], 3)) for axis, value in self.axes.items()
                 if value != before[axis]
@@ -482,13 +488,26 @@ class EmotionEngine:
 
     def apply_life_event(self, event_type: str, reason: str,
                          deltas: list[dict[str, str]], memory_note: str = "",
-                         soothing: bool = False, excerpt: str = "", now=None) -> dict[str, Any]:
+                         soothing: bool = False, excerpt: str = "", now=None,
+                         life_tag: str = "") -> dict[str, Any]:
         stamp = _stamp(now)
         with self.lock:
             if not self.settings["enabled"]:
                 return {"applied": {}, "skipped": True}
             self._drift(stamp)
             before = dict(self.axes)
+            review = ""
+            if event_type in ("video","video_review") and isinstance(excerpt,str):
+                match = re.fullmatch(r"review:[0-9a-f]{64}",excerpt)
+                if match and memory_note.strip():
+                    review = excerpt
+                    for item in reversed(self.memories):
+                        if (item.speaker_id==CITY_LIFE_SPEAKER_ID and not item.pinned
+                            and item.review_source==review and item.note==memory_note.strip()[:120]
+                            and datetime.fromtimestamp(item.created_at).date()==datetime.fromtimestamp(stamp).date()):
+                            self.occurrences[item.id]=self.occurrences.get(item.id,1)+1
+                            self.save()
+                            return {"applied":{},"changes":[],"merged":True,"occurrences":self.occurrences[item.id]}
             note_key = meet_key(event_type, (memory_note or reason or "").strip()[:120], stamp, reason)
             if note_key:
                 for item in reversed(self.memories):
@@ -521,12 +540,28 @@ class EmotionEngine:
                     "delta": actual, "fused": fused,
                 })
                 changes[-1]["direction"] = direction
+            resolved_tag = infer_life_tag(event_type, reason, str(memory_note or "").strip() or excerpt, life_tag)
             if soothing:
                 soothing_scale = city_scale or 1.0
-                self.axes["hurt"] *= 1.0 - 0.25 * soothing_scale
-                self.axes["anger"] *= 1.0 - 0.25 * soothing_scale
-                self.axes["valence"] = self._move(self.axes["valence"], 2.0 * soothing_scale)
-                self.axes["calmness"] = self._move(self.axes["calmness"], 2.0 * soothing_scale)
+                if resolved_tag == "home_ritual":
+                    raw_scale = self.settings.get("city_emotion_impact_scale")
+                    if raw_scale is None or float(raw_scale) > 0:
+                        warm = min(1.0, max(0.0, float(soothing_scale)))
+                        self.axes["hurt"] *= 1.0 - 0.45 * warm
+                        self.axes["anger"] *= 1.0 - 0.40 * warm
+                        self.axes["valence"] = self._move(self.axes["valence"], 2.5 * warm)
+                        self.axes["calmness"] = self._move(self.axes["calmness"], 2.5 * warm)
+                        text = f"{event_type} {reason} {memory_note} {excerpt}"
+                        for key, terms in (("热汤", ("热汤", "砂锅")), ("黑胶", ("黑胶", "唱片")),
+                                           ("电影夜", ("电影", "投影仪")), ("安慰", ("安慰", "安抚"))):
+                            if any(word in text for word in terms):
+                                self._learn_comfort(before, key)
+                                break
+                else:
+                    self.axes["hurt"] *= 1.0 - 0.25 * soothing_scale
+                    self.axes["anger"] *= 1.0 - 0.25 * soothing_scale
+                    self.axes["valence"] = self._move(self.axes["valence"], 2.0 * soothing_scale)
+                    self.axes["calmness"] = self._move(self.axes["calmness"], 2.0 * soothing_scale)
             applied.update(
                 (axis, round(value - before[axis], 3)) for axis, value in self.axes.items()
                 if value != before[axis]
@@ -535,15 +570,22 @@ class EmotionEngine:
                         key=lambda change: abs(change["delta"]), default=None)
             tier = event["tier"] if event else "low"
             note = str(memory_note or "").strip()
+            tag_meta = LIFE_TAGS.get(resolved_tag, LIFE_TAGS["chat"])
+            scaled_ttl = float(TTL_HOURS[tier]) * float(tag_meta["ttl_scale"])
             added_memory = bool(note or tier != "low" or (applied and reason))
             if added_memory:
+                mem_axis = event["axis"] if event else (max(applied, key=lambda key: abs(applied[key])) if applied else "valence")
+                mem_dir = event["direction"] if event else ""
+                # Never pin permanent hurt for TRPG lessons: store as growth/lesson memory
+                if resolved_tag == "trpg_lesson" and mem_axis == "hurt":
+                    mem_axis, mem_dir = "valence", "up"
                 self.memories.append(EmotionMemoryItem(
                     uuid4().hex, CITY_LIFE_SPEAKER_ID,
-                    event["axis"] if event else (max(applied, key=lambda key: abs(applied[key])) if applied else "valence"),
-                    tier, (note or reason or event_type or "城市生活事件")[:120],
-                    stamp, TTL_HOURS[tier], direction=(event["direction"] if event else ""),
+                    mem_axis, tier, (note or reason or event_type or "城市生活事件")[:120],
+                    stamp, scaled_ttl, direction=mem_dir,
                     speaker_name=CITY_LIFE_SPEAKER_NAME, reason=reason,
-                    initial_ttl_hours=float(TTL_HOURS[tier]),
+                    initial_ttl_hours=scaled_ttl,
+                    life_tag=resolved_tag,review_source=review,
                 ))
             self._log(JudgeLogEntry(
                 stamp, CITY_LIFE_SPEAKER_ID, (reason or event_type)[:40], applied,
@@ -614,7 +656,7 @@ class EmotionEngine:
         if limit <= len(agency):
             return agency[:limit], []
         suffix = f"。{agency}"
-        body = f"内在体感参考：{mood}"[:limit - len(suffix)]
+        body = f"内在体感参考：{mood}{self._comfort_hint()}"[:limit - len(suffix)]
         if reason:
             body += f"，起因：{reason}"[:limit - len(body) - len(suffix)]
         recalled = []
@@ -681,10 +723,15 @@ class EmotionEngine:
                 retention_reason += f" · 发生 {data['occurrences']} 次"
             if item.recall_count:
                 retention_reason += f" · 话题唤回 {item.recall_count} 次（+{extended:.1f}h）"
+        tag_key = item.life_tag if isinstance(item.life_tag, str) and item.life_tag in LIFE_TAGS else "chat"
+        tag_meta = LIFE_TAGS[tag_key]
         data.update({
             "memory_id": item.id,
             "speaker_name": speaker_name,
             "emotion_tag": item.emotion_tag or emotion_tag_for(item.axis, item.direction),
+            "life_tag": tag_key,
+            "life_tag_label": tag_meta["label"],
+            "life_tag_icon": tag_meta["icon"],
             "summary": item.note,
             "reason": item.reason or item.note,
             "tier_label": tier_label,
@@ -827,8 +874,18 @@ class EmotionEngine:
                 "judge_logs": [self._log_view(item) for item in self.judge_logs],
                 "judge_health": health.summary(self.health_buckets, stamp),
                 "queue_status": {"pending_messages": len(self.inbox), "discarded": dict(self.queue_stats)},
-                "memories": [self._memory_view(item, stamp) for item in self.memories
-                             if self._active(item, stamp)],
+                "memories": (active_views := [self._memory_view(item, stamp) for item in self.memories
+                             if self._active(item, stamp)]),
+                "available_life_tags": [
+                    {
+                        "tag": key,
+                        "label": LIFE_TAGS[key]["label"],
+                        "icon": LIFE_TAGS[key]["icon"],
+                        "count": sum(1 for m in active_views if m.get("life_tag") == key),
+                    }
+                    for key in LIFE_TAGS
+                    if any(m.get("life_tag") == key for m in active_views)
+                ],
                 "memory_overview": self.build_memory_overview(stamp),
                 "trend": [
                     {**(point.get("axes") or {}), **point, "at": point.get("at") or point.get("timestamp", 0)}
@@ -902,7 +959,7 @@ class EmotionEngine:
                 raise ValueError("memory_not_found")
             if tier is not None and tier not in TTL_HOURS:
                 raise ValueError("tier")
-            updated = replace(item)
+            updated = replace(item,review_source="")
             if summary is not None:
                 updated.note = self._memory_summary(summary)
             if reason is not None:
@@ -968,6 +1025,24 @@ class EmotionEngine:
                     relation.negative_streak = 0
             self.save()
 
+    _rituals = {"热汤": "喝碗热汤", "黑胶": "听一会儿唱片", "电影夜": "看一场电影", "安慰": "找人聊聊天"}
+
+    def _learn_comfort(self, before, ritual):
+        if ritual not in self._rituals or (before["hurt"] < 25 and before["valence"] >= 40):
+            return
+        gain = before["hurt"] - self.axes["hurt"] + self.axes["valence"] - before["valence"]
+        samples = self.comfort.get(ritual, [])
+        self.comfort[ritual] = (samples + [round(gain, 2)])[-20:]
+
+    def _comfort_hint(self):
+        if self.axes["hurt"] < 25 and self.axes["valence"] >= 40:
+            return ""
+        scores = {k: sum(self.comfort[k]) / (len(self.comfort[k]) + 1)
+                  for k in self._rituals if self.comfort.get(k)}
+        if not scores or max(scores.values()) <= 0:
+            return ""
+        return "，有点想" + self._rituals[max(scores, key=scores.get)]
+
     def get_mood_prompt_hint(self) -> dict:
         with self.lock:
             if not self.settings["enabled"]:
@@ -1020,7 +1095,7 @@ class EmotionEngine:
             return {
                 "ok": True,
                 "enabled": True,
-                "hint": mood,
+                "hint": mood + self._comfort_hint(),
                 "mood_tags": tags,
                 "tendency": tendency,
                 "tendency_note": tendency_note,

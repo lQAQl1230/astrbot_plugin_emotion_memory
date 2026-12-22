@@ -20,6 +20,33 @@ AXES_SPEC = {
 TRUST_SPEC = dict(default=60., min_base=40., max_base=80.)
 TIER_DELTAS = {"low": 4., "mid": 9., "high": 16.}
 TTL_HOURS = {"low": 24, "mid": 72, "high": 336}
+LIFE_TAGS = {
+    "chat": {"label": "日常对话", "icon": "💬", "ttl_scale": 1.0, "stable": False},
+    "shop": {"label": "熟客小店", "icon": "⭐", "ttl_scale": 3.0, "stable": True},
+    "wardrobe": {"label": "穿搭偏好", "icon": "👗", "ttl_scale": 3.0, "stable": True},
+    "home_ritual": {"label": "小屋夜话", "icon": "🛋️", "ttl_scale": 2.0, "stable": True},
+    "trpg_lesson": {"label": "跑团教训", "icon": "🎲", "ttl_scale": 4.0, "stable": True},
+}
+
+
+def infer_life_tag(event_type: str = "", reason: str = "", note: str = "", explicit_tag: str = "") -> str:
+    """Resolve optional v1.4.0 life_tag; standalone chat memories stay 'chat'."""
+    tag = str(explicit_tag or "").strip().lower()
+    if tag in LIFE_TAGS:
+        return tag
+    et = str(event_type or "").strip().lower()
+    if et.startswith("trpg"):
+        return "trpg_lesson"
+    blob = f"{et} {reason} {note}"
+    if any(k in blob for k in ("熟客", "常驻小店", "老板记得", "shop")):
+        return "shop"
+    if any(k in blob for k in ("穿搭", "衣柜", "雨衣", "换装", "wardrobe")):
+        return "wardrobe"
+    if any(k in blob for k in ("砂锅", "热汤", "黑胶", "电影夜", "投影仪", "晾衣架", "合租小屋", "home_ritual")):
+        return "home_ritual"
+    if any(k in blob for k in ("大成功", "大失败", "教训", "跑团")):
+        return "trpg_lesson"
+    return "chat"
 JUDGEMENT_TARGETS = {
     "character": "当前角色",
     "third_party": "第三方",
@@ -95,10 +122,14 @@ class EmotionMemoryItem:
     initial_ttl_hours: float = 0.0
     emotion_tag: str = ""
     last_recall_at: float = 0.0
+    life_tag: str = "chat"
+    review_source: str = ""
 
     def __post_init__(self) -> None:
         if self.initial_ttl_hours == 0.0:
             self.initial_ttl_hours = float(TTL_HOURS[self.tier])
+        if not isinstance(self.life_tag, str) or self.life_tag not in LIFE_TAGS:
+            self.life_tag = "chat"
 
 
 @dataclass
