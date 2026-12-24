@@ -26,17 +26,27 @@ LIFE_TAGS = {
     "wardrobe": {"label": "穿搭偏好", "icon": "👗", "ttl_scale": 3.0, "stable": True},
     "home_ritual": {"label": "小屋夜话", "icon": "🛋️", "ttl_scale": 2.0, "stable": True},
     "trpg_lesson": {"label": "跑团教训", "icon": "🎲", "ttl_scale": 4.0, "stable": True},
+    "coop_game": {"label": "开黑与游戏", "icon": "🎮", "ttl_scale": 1.5, "stable": False},
+    "paper_market": {"label": "模拟投资", "icon": "📈", "ttl_scale": 0.5, "stable": False},
+    "takeout_wish": {"label": "外卖与心愿", "icon": "🛍️", "ttl_scale": 1.5, "stable": False},
 }
 
 
 def infer_life_tag(event_type: str = "", reason: str = "", note: str = "", explicit_tag: str = "") -> str:
-    """Resolve optional v1.4.0 life_tag; standalone chat memories stay 'chat'."""
+    """Resolve optional life_tag; standalone chat memories stay 'chat'."""
+    et = str(event_type or "").strip().lower()
+    # Paper-market events are ALWAYS classified as paper_market regardless of explicit_tag.
+    if et in ("paper_market", "paper_trade", "stock_buy", "stock_sell"):
+        return "paper_market"
     tag = str(explicit_tag or "").strip().lower()
     if tag in LIFE_TAGS:
         return tag
-    et = str(event_type or "").strip().lower()
     if et.startswith("trpg"):
         return "trpg_lesson"
+    if et in ("coop_game", "game_store", "game_lobby", "family_share", "game"):
+        return "coop_game"
+    if et in ("takeout_wish", "takeout", "market_purchase"):
+        return "takeout_wish"
     blob = f"{et} {reason} {note}"
     if any(k in blob for k in ("熟客", "常驻小店", "老板记得", "shop")):
         return "shop"
@@ -46,6 +56,12 @@ def infer_life_tag(event_type: str = "", reason: str = "", note: str = "", expli
         return "home_ritual"
     if any(k in blob for k in ("大成功", "大失败", "教训", "跑团")):
         return "trpg_lesson"
+    if any(k in blob for k in ("模拟证券", "模拟炒股", "模拟盘", "止盈", "止损", "ETF", "paper_market")):
+        return "paper_market"
+    if any(k in blob for k in ("开黑", "家庭共享", "借玩", "单机商城", "星汽", "星云联机", "MVP", "coop_game")):
+        return "coop_game"
+    if any(k in blob for k in ("外卖", "种草", "心愿达成", "市集", "takeout_wish")):
+        return "takeout_wish"
     return "chat"
 JUDGEMENT_TARGETS = {
     "character": "当前角色",

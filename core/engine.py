@@ -243,8 +243,13 @@ class EmotionEngine:
             str(block.get("place") or block.get("activity") or block.get("title") or "").strip()
             if isinstance(block, dict) else ""
         ) or str(data.get("place") or "").strip()
-        sleeping = data.get("is_sleeping") is True or data.get("sleeping") is True
-        sleeping = sleeping or "睡" in block_label or "sleep" in block_label.lower()
+        sleep_obj = data.get("sleep_state")
+        sleeping = (
+            data.get("is_sleeping") is True
+            or data.get("sleeping") is True
+            or (isinstance(sleep_obj, dict) and sleep_obj.get("is_sleeping") is True)
+        )
+        sleeping = sleeping or "睡" in block_label or "午休" in block_label or "sleep" in block_label.lower()
         weather = data.get("weather")
         wet = isinstance(weather, dict) and weather.get("has_rain") is True
         weather_text = str(weather.get("condition") or "").strip() if isinstance(weather, dict) else str(weather or "").strip()
@@ -518,6 +523,7 @@ class EmotionEngine:
                         self.save()
                         return {"applied": {}, "changes": [], "merged": True,
                                 "occurrences": self.occurrences[item.id]}
+            resolved_tag = infer_life_tag(event_type, reason, str(memory_note or "").strip() or excerpt, life_tag)
             city_scale = self.settings["city_emotion_impact_scale"]
             delta_scale = city_scale or self.settings["emotion_impact_scale"]
             applied = {}
@@ -526,6 +532,11 @@ class EmotionEngine:
                 axis, direction, tier = entry["axis"], entry["dir"], entry["tier"]
                 if axis not in AXES_SPEC or direction not in {"up", "down"} or tier not in TIER_DELTAS:
                     continue
+                # Paper-market guardrail: restrained low-tier swings only, NEVER hurt or anger trauma.
+                if resolved_tag == "paper_market":
+                    if axis in ("hurt", "anger"):
+                        continue
+                    tier = "low"
                 magnitude = TIER_DELTAS[tier]
                 fused = magnitude > self.settings["single_step_fuse_threshold"]
                 if fused:
@@ -540,7 +551,6 @@ class EmotionEngine:
                     "delta": actual, "fused": fused,
                 })
                 changes[-1]["direction"] = direction
-            resolved_tag = infer_life_tag(event_type, reason, str(memory_note or "").strip() or excerpt, life_tag)
             if soothing:
                 soothing_scale = city_scale or 1.0
                 if resolved_tag == "home_ritual":
@@ -572,13 +582,18 @@ class EmotionEngine:
             note = str(memory_note or "").strip()
             tag_meta = LIFE_TAGS.get(resolved_tag, LIFE_TAGS["chat"])
             scaled_ttl = float(TTL_HOURS[tier]) * float(tag_meta["ttl_scale"])
+            if resolved_tag == "paper_market":
+                tier = "low"
+                scaled_ttl = min(12.0, scaled_ttl)
             added_memory = bool(note or tier != "low" or (applied and reason))
             if added_memory:
                 mem_axis = event["axis"] if event else (max(applied, key=lambda key: abs(applied[key])) if applied else "valence")
                 mem_dir = event["direction"] if event else ""
-                # Never pin permanent hurt for TRPG lessons: store as growth/lesson memory
+                # Never pin permanent hurt for TRPG lessons or paper-market swings
                 if resolved_tag == "trpg_lesson" and mem_axis == "hurt":
                     mem_axis, mem_dir = "valence", "up"
+                if resolved_tag == "paper_market" and mem_axis in ("hurt", "anger"):
+                    mem_axis, mem_dir = "calmness", "down"
                 self.memories.append(EmotionMemoryItem(
                     uuid4().hex, CITY_LIFE_SPEAKER_ID,
                     mem_axis, tier, (note or reason or event_type or "城市生活事件")[:120],

@@ -47,7 +47,8 @@
   const knownCompanionPresets = [
     { character_id: 'hajimi', display_name: '哈基米', base: 'http://127.0.0.1:8766' },
     { character_id: 'dafeiyu', display_name: '大肥鱼', base: 'http://127.0.0.1:8767' },
-    { character_id: 'gpt', display_name: 'GPT', base: 'http://127.0.0.1:8768' }
+    { character_id: 'gpt', display_name: 'GPT', base: 'http://127.0.0.1:8768' },
+    { character_id: 'mang', display_name: '芒', base: 'http://127.0.0.1:8769' }
   ];
   const presetBases = new Set(knownCompanionPresets.map((item) => item.base));
   const discoveredCompanions = new Map(
