@@ -581,7 +581,53 @@
     status(`已导出当前筛选的 ${memories.length} 条${demo ? '离线示例' : ''}记忆。`);
   }
 
+  let showAllEvents = false;
+  function foldCityRows(rows) {
+    const groups = [];
+    const seen = new Map();
+  
+    for (const row of rows) {
+      const canFold =
+        row.speaker_id === '__city_life__' &&
+        !row.pinned &&
+        typeof row.note === 'string';
+  
+      const normalizedNote = canFold ? row.note.replace(/\s+/g, ' ').trim() : '';
+      const key = canFold
+        ? JSON.stringify([normalizedNote, row.axis, row.direction, row.life_tag])
+        : null;
+  
+      if (normalizedNote && seen.has(key)) {
+        const group = seen.get(key);
+        group.others.push(row);
+        group.firstAt = row.created_at;
+      } else {
+        const group = { head: row, others: [], firstAt: row.created_at };
+        groups.push(group);
+        if (normalizedNote) seen.set(key, group);
+      }
+    }
+  
+    return groups;
+  }
+
+  function renderIntake() {
+    const el = $('memory-intake');
+    const stats = state?.memory_intake;
+    if (!el) return;
+    el.hidden = !stats?.city || !stats?.other;
+    if (el.hidden) return;
+    const {city, other} = stats;
+    el.querySelector('summary').textContent =
+      '最近 ' + (other.total + city.total) + ' 次判断 · 关联记忆　对话等 ' +
+      other.linked + '/' + other.total + '　城市 ' + city.linked + '/' + city.total;
+    el.querySelector('p').textContent = '对话等来源中，跳过 ' + other.skipped +
+      ' 次，无明显变化 ' + other.no_change + ' 次，有变化但未关联 ' + other.unlinked +
+      ' 次。关联包括已有记忆。普通记忆为 24 小时，有明确偏好或约定的有效对话可保留 72 小时。';
+  }
+
   function renderMemories() {
+    renderIntake();
     const fragment = document.createDocumentFragment();
     const allMemories = list(state.memories);
     const avail = list(state?.available_life_tags);
@@ -623,7 +669,18 @@
         tagBar.replaceChildren();
       }
     }
-    for (const memory of memories) {
+    const ordered = [...memories].sort((a, b) => (timeValue(b.created_at) || 0) - (timeValue(a.created_at) || 0));
+    const folded = foldCityRows(ordered);
+    const toggle = $('unfold-city');
+    if (toggle) {
+      const hiddenCount = ordered.length - folded.length;
+      toggle.hidden = hiddenCount === 0;
+      toggle.setAttribute('aria-pressed', String(showAllEvents));
+      toggle.textContent = showAllEvents ? '折叠重复经历' : '展开重复经历（' + hiddenCount + '）';
+      toggle.onclick = () => { showAllEvents = !showAllEvents; renderMemories(); };
+    }
+    const display = showAllEvents ? ordered.map(head => ({head, others: []})) : folded;
+    for (const {head: memory, others, firstAt} of display) {
       const tier = memoryTiers[memoryTier(memory)];
       const card = make('article', `memory-card${memory.pinned ? ' is-pinned' : ''}`);
       const heading = make('div', 'section-heading');
@@ -643,6 +700,11 @@
       );
       const retention = memory.retention_reason || `${memory.pinned ? '永久珍藏 · 不会自动淡忘' : `${tier.label} · 共 ${fmt(num(memory.ttl_hours, tier.hours))}h`} · 已唤回 ${fmt(num(memory.recall_count))} 次`;
       card.append(heading, make('p', 'memory-summary', memory.summary || '（无摘要）'), make('p', 'reason', `起因：${memory.reason || '未记录'}`), make('p', 'retention-reason', retention), make('div', 'memory-meta', `当前强度 ${fmt(memory.strength)} / 100`), strength, make('p', 'memory-meta', memory.pinned ? '永久锁定 · 不会自动淡忘' : `剩余 ${num(memory.remaining_hours).toFixed(1)}h / 共 ${fmt(num(memory.ttl_hours, tier.hours))}h${percent < 25 ? ' · 快淡忘了' : ''}`), actions);
+      if (others.length) {
+        heading.append(make('span', 'pill', '同类经历 ×' + (others.length + 1)));
+        card.append(make('p', 'memory-meta', '本组最早 ' + timeLabel(firstAt) +
+          ' · 操作只影响最新一条，展开后可逐条查看。'));
+      }
       fragment.append(card);
     }
     if (!memories.length) fragment.append(make('p', 'empty-state', allMemories.length ? '没有匹配的记忆，试试其他生命周期或关键词。' : '还没有情绪记忆，值得记住的瞬间会慢慢积累。'));

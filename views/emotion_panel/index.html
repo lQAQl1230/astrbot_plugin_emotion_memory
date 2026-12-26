@@ -11,7 +11,7 @@
     }
   </script>
   <link rel="stylesheet" href="style.css">
-  <script src="app.js?v=1.5.1-mang" defer></script>
+  <script src="app.js?v=1.6.0-1226" defer></script>
 </head>
 <body>
   <main id="app-shell" class="app-shell">
@@ -73,11 +73,13 @@
             <h3>说话人分布</h3><div id="overview-speakers" class="overview-speakers"></div>
           </section>
           <section class="card wide"><div class="section-heading"><h2>情绪长短记忆</h2><span id="memory-count" class="pill" role="status">0 条</span></div>
+            <details id="memory-intake" hidden><summary class="memory-meta"></summary><p class="memory-meta"></p></details>
             <div class="memory-toolbar">
               <label class="memory-search-label" for="memory-search">搜索记忆<input id="memory-search" type="search" placeholder="摘要、起因、情绪标签或说话人" autocomplete="off"></label>
               <div class="button-row">
                 <button id="toggle-add-memory" type="button" aria-expanded="false" aria-controls="memory-editor">＋ 手动记一条</button>
                 <button id="clear-memories" type="button" class="danger" data-mutation>清空非永久</button>
+                <button type="button" id="unfold-city" aria-pressed="false" hidden>展开重复经历</button>
                 <button id="export-memories" type="button">导出 JSON</button>
               </div>
             </div>

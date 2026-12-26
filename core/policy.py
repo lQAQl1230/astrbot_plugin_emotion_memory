@@ -93,3 +93,26 @@ def local_judge(messages):
         "soothing": soothing,
         "target_kind": "character",
     }
+
+
+def meaningful_chat(tier, note, result, applied):
+    """Retain an explicit commitment/preference only if already accepted as a memory."""
+    if (tier != "low" or not applied or len(note.strip()) < 6
+            or result.get("target_kind") != "character" or result.get("skipped")):
+        return tier
+    if any(term in note for term in ("约好了", "约定", "答应", "说好下次", "最喜欢", "不喜欢", "约好一起")):
+        return "mid"
+    return tier
+
+
+def intake_summary(entries, city_id):
+    """Metadata only. A reference may point to an existing memory."""
+    counts = {source: dict(total=0, linked=0, skipped=0, no_change=0, unlinked=0)
+              for source in ("city", "other")}
+    for row in entries:
+        part = counts["city" if row.get("speaker_id") == city_id else "other"]
+        part["total"] += 1
+        bucket = ("linked" if row.get("memory_id") else "skipped" if row.get("skipped") else
+                  "unlinked" if row.get("changes") or row.get("deltas") else "no_change")
+        part[bucket] += 1
+    return counts

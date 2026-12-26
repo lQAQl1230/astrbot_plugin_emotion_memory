@@ -15,7 +15,7 @@ from .models import (
 )
 from .storage import JsonStorage
 from . import health
-from .policy import canonical, meet_key, memory_tier
+from .policy import canonical, meet_key, memory_tier, meaningful_chat, intake_summary
 
 
 DEFAULTS = {
@@ -463,6 +463,8 @@ class EmotionEngine:
             tier = event["tier"]
             note = result["memory_note"].strip()
             tier = memory_tier(tier, result, relation.speaker_name, applied)
+            if not correction and speaker_id != CITY_LIFE_SPEAKER_ID and note:
+                tier = meaningful_chat(tier, note, result, applied)
             if tier != "low" or note:
                 memory_id = uuid4().hex
                 self.memories.append(EmotionMemoryItem(
@@ -887,6 +889,7 @@ class EmotionEngine:
                 "city_context": self._city_context_summary(),
                 "subconscious_preview": preview,
                 "judge_logs": [self._log_view(item) for item in self.judge_logs],
+                "memory_intake": intake_summary(self.judge_logs, CITY_LIFE_SPEAKER_ID),
                 "judge_health": health.summary(self.health_buckets, stamp),
                 "queue_status": {"pending_messages": len(self.inbox), "discarded": dict(self.queue_stats)},
                 "memories": (active_views := [self._memory_view(item, stamp) for item in self.memories
@@ -1060,9 +1063,11 @@ class EmotionEngine:
 
     def get_mood_prompt_hint(self) -> dict:
         with self.lock:
+            resolved_cid = self.character_id
             if not self.settings["enabled"]:
                 return {
                     "ok": True,
+                    "character_id": resolved_cid,
                     "enabled": False,
                     "hint": "",
                     "mood_tags": [],
@@ -1109,6 +1114,7 @@ class EmotionEngine:
 
             return {
                 "ok": True,
+                "character_id": resolved_cid,
                 "enabled": True,
                 "hint": mood + self._comfort_hint(),
                 "mood_tags": tags,
