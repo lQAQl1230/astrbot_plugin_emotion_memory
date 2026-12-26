@@ -17,12 +17,13 @@
     set(key, value) { try { localStorage.setItem(`emotion-panel:${key}`, value); } catch { /* 隐私模式下仍可使用面板。 */ } }
   };
   const query = new URLSearchParams(location.search);
+  // 委屈 / 生气使用虚线，色弱读者也能与实线区分。
   const series = [
-    { key: 'valence', label: '愉悦', color: '#4d8063' },
-    { key: 'calmness', label: '松弛', color: '#557d9c' },
-    { key: 'hurt', label: '委屈', color: '#9a6e91' },
-    { key: 'anger', label: '生气', color: '#b65c4b' },
-    { key: 'energy', label: '精力', color: '#987322' }
+    { key: 'valence', label: '愉悦', color: '#4d7c63', dash: false },
+    { key: 'calmness', label: '松弛', color: '#5b83a6', dash: false },
+    { key: 'hurt', label: '委屈', color: '#9a6e91', dash: true },
+    { key: 'anger', label: '生气', color: '#c26a4b', dash: true },
+    { key: 'energy', label: '精力', color: '#d49a42', dash: false }
   ];
   const visible = new Set(series.map((item) => item.key));
   let state = null;
@@ -44,6 +45,11 @@
   let providerRequest = 0;
   let judgeProviderDirty = false;
   let userPickedCharacter = false;
+  let logLimit = 10;
+  const logExpandState = new Set();
+  let trendHoverIndex = -1;
+  let trendLayout = null;
+  let copyTimer = 0;
   const knownCompanionPresets = [
     { character_id: 'hajimi', display_name: '哈基米', base: 'http://127.0.0.1:8766' },
     { character_id: 'dafeiyu', display_name: '大肥鱼', base: 'http://127.0.0.1:8767' },
@@ -61,8 +67,8 @@
     low: { label: '瞬时印象', hours: 24 }
   };
   const memoryFilters = [['all', '全部'], ['pinned', '永久珍藏'], ['high', '深刻印记 (14天)'], ['mid', '中期挂念 (3天)'], ['low', '瞬时印象 (1天)']];
-  const tabs = [$('radar-tab'), $('memory-tab')];
-  const panels = [$('tab-radar'), $('tab-memory')];
+  const tabs = [$('now-tab'), $('origin-tab'), $('settings-tab')];
+  const panels = [$('tab-now'), $('tab-origin'), $('tab-settings')];
 
   function status(message, error = false) {
     $('action-status').textContent = message;
@@ -245,6 +251,7 @@
 
   function resetDrafts() {
     closeMemoryEditor();
+    logLimit = 10; logExpandState.clear(); trendHoverIndex = -1;
     settingsDirty = false; baselineDirty = false; baselineSignature = '';
     judgeProviderDirty = false; providers = []; providerRequest++; providersLoading = false;
     $('refresh-providers').disabled = false;
@@ -375,6 +382,17 @@
     return ({ hurt: '委屈［被压着］', anger: '生气［往外顶］' })[axis.key] || axis.label || axis.key;
   }
 
+  // 六轴主副标题：如「委屈［被压着］」拆成 主标题「委屈」+ 副标题「被压着」。
+  function axisDisplayName(axis) {
+    const label = String(axis.label || axis.key || '');
+    const bracket = label.match(/^(.+?)[［\[](.*?)[］\]]$/);
+    if (bracket) return { main: bracket[1], sub: bracket[2] };
+    const high = axis.high_label || '';
+    const low = axis.low_label || '';
+    if (axis.kind === 'bipolar') return { main: high || label, sub: low ? `对侧 ${low}` : '' };
+    return { main: label, sub: low && high ? `${low} ↔ ${high}` : '' };
+  }
+
   function renderAxes() {
     const fragment = document.createDocumentFragment();
     for (const axis of list(state.axes_meta)) {
@@ -385,11 +403,24 @@
       const percent = (value) => (clamp(value, low, high) - low) / span * 100;
       const baseline = percent(axis.baseline);
       const current = percent(axis.value);
+      const delta = num(axis.value) - num(axis.baseline);
       const row = make('div', `axis-row${bipolar ? ' bipolar' : ''}`);
-      const title = make('div', 'axis-title');
-      title.append(make('strong', '', axisName(axis)), make('span', '', `当前 ${fmt(axis.value)} / 基准 ${fmt(axis.baseline)}`));
-      const ends = make('div', 'axis-ends');
-      ends.append(make('span', '', `${axis.low_label || (bipolar ? '低' : '无')} ${fmt(low)}`), make('span', '', `${axis.high_label || '高'} ${fmt(high)}`));
+      const head = make('div', 'axis-head');
+      const name = axisDisplayName(axis);
+      const nameBox = make('div', 'axis-name');
+      nameBox.append(make('strong', '', name.main));
+      if (name.sub) nameBox.append(make('span', 'axis-sub', name.sub));
+      const figures = make('div', 'axis-figures');
+      let badgeClass = 'near';
+      let badgeText = '接近基准';
+      if (Math.abs(delta) >= 1) {
+        badgeClass = delta > 0 ? 'up' : 'down';
+        badgeText = delta > 0 ? `+${fmt(delta)}` : `−${fmt(Math.abs(delta))}`;
+      }
+      const badge = make('span', `delta-badge ${badgeClass}`, badgeText);
+      badge.title = `当前 ${fmt(axis.value)} · 基准 ${fmt(axis.baseline)}`;
+      figures.append(badge, make('span', 'axis-values', `当前 ${fmt(axis.value)} · 基准 ${fmt(axis.baseline)}`));
+      head.append(nameBox, figures);
       const track = make('div', 'axis-track');
       track.setAttribute('aria-hidden', 'true');
       const fill = make('span', 'axis-fill');
@@ -398,7 +429,12 @@
       const marker = make('span', 'axis-marker'); marker.style.left = `${baseline}%`;
       const dot = make('span', 'axis-dot'); dot.style.left = `${current}%`;
       track.append(fill, marker, dot);
-      row.append(title, ends, track, make('div', 'axis-caption', `${bipolar ? '双向对立轴 · 以基准为起点' : '单向积累轴 · 从 0 起'} · 虚线基准 ${fmt(axis.baseline)}`));
+      const ends = make('div', 'axis-ends');
+      ends.append(
+        make('span', '', `${axis.low_label || (bipolar ? '低' : '无')} ${fmt(low)}`),
+        make('span', '', `${axis.high_label || '高'} ${fmt(high)}`)
+      );
+      row.append(head, track, ends);
       fragment.append(row);
     }
     if (!fragment.childNodes.length) fragment.append(make('p', 'empty-state', '暂时没有情绪轴数据。'));
@@ -441,68 +477,125 @@
     if (options.some((option) => option.value === selection)) $('speaker').value = selection;
   }
 
-  const errorNames = {timeout:'超时', network:'网络异常', empty:'空回复',invalid_json:'格式错误',provider:'接口失败',missing_provider:'未配置模型'};
+  const errorNames = { timeout: '超时', network: '网络异常', empty: '空回复', invalid_json: '格式错误', provider: '接口失败', missing_provider: '未配置模型' };
+  const periodLabels = { '1h': '近 1 小时', '24h': '近 24 小时', '7d': '近 7 天' };
   let period = '24h';
-  const elapsed = value => (num(value)/1000).toFixed(1)+' 秒';
+  const elapsed = (value) => (num(value) / 1000).toFixed(1) + ' 秒';
+
   function renderHealth() {
-    const health=state.judge_health, q=state.queue_status;
-    const last=[...list(state.judge_logs)].reverse().find(x=>x.judge_model);
-    const short=x=>String(x).split('/').pop();
-    $('health-models').textContent='主用 '+short(state.settings?.judge_provider_id || '对话模型')+'  ·  备用 '+short(state.settings?.judge_fallback_id || '未设置')+'  ·  最近调用 '+(last ? short(last.judge_model) : '暂无记录');
-    $('health-queue').textContent=q ? '待判 '+num(q.pending_messages)+' 条' : '等待接入';
-    const details=$('health-details');
+    const health = state.judge_health;
+    const q = state.queue_status;
+    const last = [...list(state.judge_logs)].reverse().find((x) => x.judge_model);
+    const short = (x) => String(x).split('/').pop();
+    $('health-models').textContent = '主用 ' + short(state.settings?.judge_provider_id || '对话模型') + '  ·  备用 ' + short(state.settings?.judge_fallback_id || '未设置') + '  ·  最近调用 ' + (last ? short(last.judge_model) : '暂无记录');
+    $('health-queue').textContent = q ? '待判 ' + num(q.pending_messages) + ' 条' : '等待接入';
+    const details = $('health-details');
     details.replaceChildren();
     $('health-periods').replaceChildren();
-    $('health-foot').textContent='';
+    $('health-foot').textContent = '';
     if (!health) {
-      details.append(make('p','hint',demo?'示例模式不计入统计':'当前引擎未提供健康统计'));
+      $('health-summary').textContent = demo ? '示例模式不计入统计' : '暂无健康统计';
+      details.append(make('p', 'hint', demo ? '示例模式不计入统计' : '当前引擎未提供健康统计'));
       return;
     }
-    for (const [key,label] of [['1h','近 1 小时'],['24h','近 24 小时'],['7d','近 7 天']]) {
-      const b=health[key] || {}, n=num(b.total), pct=n?100*b.ok/n:0;
-      const btn=make('button','health-period');btn.type='button';
-      btn.setAttribute('aria-pressed',String(period===key));
-      btn.append(make('span','',label),make('strong','',n?pct.toFixed(1)+'%':'—'),make('small','',n?b.ok+' / '+n+' 批成功':'暂无判分'));
-      const bar=make('progress');bar.max=100;bar.value=pct;bar.setAttribute('aria-label',label+'判分成功率');bar.style.accentColor=pct>=90?'#518265':pct>=80?'#b48b32':'#b45e52';btn.append(bar);
-      btn.onclick=()=>{period=key;renderHealth();};
+    for (const [key, label] of [['1h', '近 1 小时'], ['24h', '近 24 小时'], ['7d', '近 7 天']]) {
+      const b = health[key] || {};
+      const n = num(b.total);
+      const pct = n ? 100 * num(b.ok) / n : 0;
+      const btn = make('button', 'health-period');
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(period === key));
+      btn.append(make('span', '', label), make('strong', '', n ? pct.toFixed(1) + '%' : '—'), make('small', '', n ? num(b.ok) + ' / ' + n + ' 批成功' : '暂无判分'));
+      const bar = make('progress');
+      bar.max = 100;
+      bar.value = pct;
+      bar.setAttribute('aria-label', label + '判分成功率');
+      bar.style.accentColor = pct >= 90 ? '#4d7c63' : pct >= 80 ? '#d49a42' : '#c26a4b';
+      btn.append(bar);
+      btn.onclick = () => { period = key; renderHealth(); };
       $('health-periods').append(btn);
     }
-    const b=health[period],m=b.chat_memory+b.city_memory;
-    const item=(key,value)=>{const el=make('div','health-item');el.append(make('small','subtle',key),make('strong','',value));details.append(el);};
-    item('平均 / 最长耗时', b.total ? elapsed(b.avg_ms)+' / '+elapsed(b.max_ms) : '—');
-    item('本地判分', (b.local_rescue || 0)+' 批');
-    item('备用接管 / 挽救', b.fallback+' / '+b.rescued+' 批');
-    item('聊天 / 城市入册', b.chat_memory+' / '+b.city_memory+' 条'+(m?' · 聊天 '+Math.round(b.chat_memory*100/m)+'%':''));
-    const errs=Object.entries(b.errors || {}).map(([k,v])=>(errorNames[k]||k)+' '+v).join(' · ');
-    const dropped=Object.values(q?.discarded||{}).reduce((a,v)=>a+num(v),0);
-    $('health-foot').textContent='尝试异常（含已挽救） · '+(errs||'暂无')+' ｜ 队列累计跳过 '+dropped+' 条，含过期 '+num(q?.discarded?.expired)+' 条。仅统计升级后的已结算批次，连通检测不计入。';
+    const b = health[period] || {};
+    const total = num(b.total);
+    $('health-summary').textContent = `${periodLabels[period] || period} · ${total ? (100 * num(b.ok) / total).toFixed(1) + '% 成功' : '暂无判分'}`;
+    const m = num(b.chat_memory) + num(b.city_memory);
+    const item = (key, value) => {
+      const el = make('div', 'health-item');
+      el.append(make('small', 'subtle', key), make('strong', '', value));
+      details.append(el);
+    };
+    item('平均 / 最长耗时', total ? elapsed(b.avg_ms) + ' / ' + elapsed(b.max_ms) : '—');
+    item('本地判分', (num(b.local_rescue)) + ' 批');
+    item('备用接管 / 挽救', num(b.fallback) + ' / ' + num(b.rescued) + ' 批');
+    item('聊天 / 城市入册', num(b.chat_memory) + ' / ' + num(b.city_memory) + ' 条' + (m ? ' · 聊天 ' + Math.round(num(b.chat_memory) * 100 / m) + '%' : ''));
+    const errs = Object.entries(b.errors || {}).map(([k, v]) => (errorNames[k] || k) + ' ' + v).join(' · ');
+    const dropped = Object.values(q?.discarded || {}).reduce((a, v) => a + num(v), 0);
+    $('health-foot').textContent = '尝试异常（含已挽救） · ' + (errs || '暂无') + ' ｜ 队列累计跳过 ' + dropped + ' 条，含过期 ' + num(q?.discarded?.expired) + ' 条。仅统计升级后的已结算批次，连通检测不计入。';
   }
 
+  // 三段式因果卡：暖米色原话引用 → 参谋理由（最多 3 行，可展开全文）→ 带箭头数值 chip。
   function renderLogs() {
     const fragment = document.createDocumentFragment();
     const logs = [...list(state.judge_logs)].sort((a, b) => num(timeValue(b.at)) - num(timeValue(a.at)));
-    for (const log of logs) {
+    const shown = logs.slice(0, logLimit);
+    shown.forEach((log, index) => {
+      const key = String(log.log_id ?? log.at ?? index);
+      const expanded = logExpandState.has(key);
       const item = make('li', 'judge-entry');
       const meta = make('div', 'log-meta');
       const time = make('time', '', timeLabel(log.at));
       if (Number.isFinite(timeValue(log.at))) time.dateTime = new Date(timeValue(log.at)).toISOString();
       meta.append(time, make('strong', '', log.speaker_name || log.speaker_id || '未知说话人'));
-      if (log.skipped) meta.append(make('span', 'pill warning', (errorNames[list(log.judge_errors).slice(-1)[0]] || '未完成')+' · 已跳过'));
-      if (log.judge_attempts) meta.append(make('span','pill', (log.local_rescue?'本地判分 · ':log.fallback_used?'备用接管 · ':'')+log.judge_attempts+' 次 · '+elapsed(log.judge_latency_ms)));
+      if (log.skipped) meta.append(make('span', 'pill warning', (errorNames[list(log.judge_errors).slice(-1)[0]] || '未完成') + ' · 已跳过'));
+      if (log.judge_attempts) meta.append(make('span', 'pill', (log.local_rescue ? '本地判分 · ' : log.fallback_used ? '备用接管 · ' : '') + log.judge_attempts + ' 次 · ' + elapsed(log.judge_latency_ms)));
       if (log.fused_any || list(log.changes).some((change) => change.fused)) meta.append(make('span', 'pill warning', '熔断砍半'));
+      const quote = make('blockquote', 'quote', log.trigger_excerpt || '（无原话摘录）');
+      const reasonText = String(log.reason || '未提供理由');
+      const reasonBlock = make('div', 'reason-block');
+      const reason = make('p', `reason${expanded ? '' : ' is-clamped'}`, reasonText);
+      reasonBlock.append(reason);
+      if (reasonText.length > 54) {
+        const more = make('button', 'reason-more', expanded ? '收起' : '展开全文');
+        more.type = 'button';
+        more.setAttribute('aria-expanded', String(expanded));
+        more.addEventListener('click', () => {
+          const open = !logExpandState.has(key);
+          if (open) logExpandState.add(key); else logExpandState.delete(key);
+          reason.classList.toggle('is-clamped', !open);
+          more.textContent = open ? '收起' : '展开全文';
+          more.setAttribute('aria-expanded', String(open));
+        });
+        reasonBlock.append(more);
+      }
       const changes = make('div', 'change-list');
       for (const change of list(log.changes)) {
         const tier = ({ low: '低', medium: '中', mid: '中', high: '高', '低': '低', '中': '中', '高': '高' })[change.tier] || String(change.tier ?? '未标注');
         const adjustment = change.tier === 'correction' ? '指代纠正' : `${tier}档`;
-        changes.append(make('span', 'change-chip', `${change.label || change.axis} · ${adjustment} ${num(change.delta) > 0 ? '+' : ''}${fmt(change.delta)}${change.fused ? ' · 熔断砍半' : ''}`));
+        const delta = num(change.delta);
+        const direction = delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat';
+        const arrow = delta > 0 ? '↑' : delta < 0 ? '↓' : '→';
+        const sign = delta > 0 ? '+' : delta < 0 ? '−' : '';
+        const chip = make('span', `change-chip is-${direction}${change.fused ? ' is-fused' : ''}`);
+        chip.title = `${change.label || change.axis} · ${adjustment}${change.fused ? ' · 熔断砍半' : ''}`;
+        chip.append(
+          make('span', 'chip-axis', change.label || change.axis),
+          make('span', 'chip-arrow', arrow),
+          make('span', 'chip-delta', `${sign}${fmt(Math.abs(delta))}`),
+          make('small', 'chip-tier', adjustment)
+        );
+        changes.append(chip);
       }
       if (!changes.childNodes.length) changes.append(make('span', 'subtle', '本轮无数值改动'));
-      item.append(meta, make('blockquote', 'quote', log.trigger_excerpt || '（无原话摘录）'), make('p', 'reason', `小模型理由：${log.reason || '未提供理由'}`), changes);
+      item.append(meta, quote, reasonBlock, changes);
       if (log.corrected) item.append(make('p', 'hint', '后续对话已澄清对象，这次误判已纠正。'));
       fragment.append(item);
-    }
+    });
     if (!fragment.childNodes.length) fragment.append(make('li', 'empty-state', '还没有判分记录，聊天后会在这里显示原因。'));
     $('judge-logs').replaceChildren(fragment);
+    const more = $('judge-more');
+    const rest = logs.length - shown.length;
+    more.hidden = rest <= 0;
+    more.textContent = rest > 0 ? `加载更多（还有 ${rest} 条）` : '';
   }
 
   // 旧数据缺少 tier 时按寿命推断；永久记忆独立于其他生命周期。
@@ -626,6 +719,7 @@
       ' 次。关联包括已有记忆。普通记忆为 24 小时，有明确偏好或约定的有效对话可保留 72 小时。';
   }
 
+  // 记忆卡瘦身为三层：摘要 → 一行元信息 → 生命力进度条；起因/唤回次数/保留理由收进「详情」。
   function renderMemories() {
     renderIntake();
     const fragment = document.createDocumentFragment();
@@ -637,16 +731,19 @@
     const memories = filteredMemories();
     $('memory-count').textContent = `${memories.length} / ${allMemories.length} 条`;
     $('export-memories').title = '导出当前筛选和搜索结果';
-    for (const button of $('memory-filters').childNodes) {
+    for (const button of $('memory-filters').children) {
       const key = button.dataset.filter;
-      button.textContent = `${memoryFilters.find(([filter]) => filter === key)[1]} · ${allMemories.filter((memory) => matchesMemoryFilter(memory, key)).length}`;
+      const entry = key && memoryFilters.find(([filter]) => filter === key);
+      if (!entry) continue;
+      button.textContent = `${entry[1]} · ${allMemories.filter((memory) => matchesMemoryFilter(memory, key)).length}`;
       button.setAttribute('aria-pressed', String(key === memoryFilter));
     }
+    // 来源筛选与生命周期筛选共用同一排，统一鼠尾草绿色系。
     let tagBar = $('memory-life-tags');
     if (!tagBar && $('memory-filters')) {
       tagBar = make('div', 'life-tag-chips');
       tagBar.id = 'memory-life-tags';
-      $('memory-filters').after(tagBar);
+      $('memory-filters').append(tagBar);
     }
     if (tagBar) {
       if (avail.length > 1) {
@@ -683,28 +780,57 @@
     for (const {head: memory, others, firstAt} of display) {
       const tier = memoryTiers[memoryTier(memory)];
       const card = make('article', `memory-card${memory.pinned ? ' is-pinned' : ''}`);
-      const heading = make('div', 'section-heading');
-      heading.append(make('span', 'pill tier-pill', memory.pinned ? '永久珍藏' : tier.label), make('span', 'pill emotion-pill', memory.emotion_tag || '未分类'));
-      if (memory.life_tag && memory.life_tag !== 'chat' && memory.life_tag_label) {
-        heading.append(make('span', 'pill life-tag-pill', `${memory.life_tag_icon || ''} ${memory.life_tag_label}`.trim()));
+      const head = make('div', 'memory-head');
+      head.append(make('p', 'memory-summary', memory.summary || '（无摘要）'));
+      if (memory.pinned) {
+        const bookmark = make('span', 'memory-bookmark', '🔖');
+        bookmark.setAttribute('aria-label', '永久珍藏');
+        bookmark.title = '永久珍藏';
+        head.append(bookmark);
       }
-      heading.append(make('span', 'memory-meta', `${memory.speaker_name || memory.speaker_id || '未知说话人'} · ${timeLabel(memory.created_at)}`));
-      const strength = make('div', 'strength-track'); strength.setAttribute('aria-hidden', 'true');
-      const percent = memory.pinned ? 100 : clamp(memory.strength, 0, 100);
-      const fill = make('div', `strength-fill ${percent >= 60 ? 'healthy' : percent >= 25 ? 'fading' : 'critical'}`); fill.style.width = `${percent}%`; strength.append(fill);
-      const actions = make('div', 'button-row');
-      actions.append(
-        actionButton('编辑', () => openMemoryEditor(memory)),
-        actionButton(memory.pinned ? '取消永久' : '锁死永久记住', () => { void mutate('/memory/pin', { memory_id: memory.memory_id, pinned: !memory.pinned }, memory.pinned ? '已取消永久锁定。' : '已将这条记忆永久锁定。'); }),
-        actionButton('一键淡忘', () => { if (demo || window.confirm('确定淡忘这条记忆吗？此操作可能无法撤回。')) void mutate('/memory/forget', { memory_id: memory.memory_id }, '已淡忘这条记忆。'); }, true)
+      const meta = make('div', 'memory-meta-line');
+      meta.append(
+        make('span', '', memory.speaker_name || memory.speaker_id || '未知说话人'),
+        make('span', 'sep', '·'),
+        make('span', '', timeLabel(memory.created_at)),
+        make('span', 'tag tag-emotion', memory.emotion_tag || '未分类')
       );
-      const retention = memory.retention_reason || `${memory.pinned ? '永久珍藏 · 不会自动淡忘' : `${tier.label} · 共 ${fmt(num(memory.ttl_hours, tier.hours))}h`} · 已唤回 ${fmt(num(memory.recall_count))} 次`;
-      card.append(heading, make('p', 'memory-summary', memory.summary || '（无摘要）'), make('p', 'reason', `起因：${memory.reason || '未记录'}`), make('p', 'retention-reason', retention), make('div', 'memory-meta', `当前强度 ${fmt(memory.strength)} / 100`), strength, make('p', 'memory-meta', memory.pinned ? '永久锁定 · 不会自动淡忘' : `剩余 ${num(memory.remaining_hours).toFixed(1)}h / 共 ${fmt(num(memory.ttl_hours, tier.hours))}h${percent < 25 ? ' · 快淡忘了' : ''}`), actions);
-      if (others.length) {
-        heading.append(make('span', 'pill', '同类经历 ×' + (others.length + 1)));
-        card.append(make('p', 'memory-meta', '本组最早 ' + timeLabel(firstAt) +
-          ' · 操作只影响最新一条，展开后可逐条查看。'));
+      if (memory.life_tag && memory.life_tag !== 'chat' && memory.life_tag_label) {
+        meta.append(make('span', 'tag tag-life', `${memory.life_tag_icon || ''} ${memory.life_tag_label}`.trim()));
       }
+      if (!memory.pinned) meta.append(make('span', 'tag tag-tier', tier.label));
+      if (others.length) meta.append(make('span', 'tag tag-group', '同类经历 ×' + (others.length + 1)));
+      const percent = memory.pinned ? 100 : clamp(memory.strength, 0, 100);
+      const life = make('div', 'life-block');
+      const lifeHead = make('div', 'life-head');
+      const lifeLabel = make('span');
+      lifeLabel.append('生命力 ', make('strong', '', memory.pinned ? '永久' : `${Math.round(percent)}%`));
+      const remain = memory.pinned ? '不会自动淡忘' : `还剩 ${num(memory.remaining_hours).toFixed(1)}h${percent < 25 ? ' · 快淡忘了' : ''}`;
+      lifeHead.append(lifeLabel, make('span', '', remain));
+      const strength = make('div', 'strength-track');
+      strength.setAttribute('aria-hidden', 'true');
+      const fill = make('div', `strength-fill ${memory.pinned ? 'pinned' : percent >= 60 ? 'healthy' : percent >= 25 ? 'fading' : 'critical'}`);
+      fill.style.width = `${percent}%`;
+      strength.append(fill);
+      life.append(lifeHead, strength);
+      const retention = memory.retention_reason || `${memory.pinned ? '永久珍藏 · 不会自动淡忘' : `${tier.label} · 共 ${fmt(num(memory.ttl_hours, tier.hours))}h`} · 已唤回 ${fmt(num(memory.recall_count))} 次`;
+      const more = make('details', 'memory-more');
+      more.append(make('summary', '', '详情'));
+      const moreBody = make('div', 'memory-more-body');
+      moreBody.append(
+        make('p', '', `起因：${memory.reason || '未记录'}`),
+        make('p', '', `已唤回 ${fmt(num(memory.recall_count))} 次 · 当前强度 ${fmt(memory.strength)} / 100 · 共 ${fmt(num(memory.ttl_hours, tier.hours))}h`),
+        make('p', 'retention-reason', `保留理由：${retention}`)
+      );
+      if (others.length) moreBody.append(make('p', '', '本组最早 ' + timeLabel(firstAt) + ' · 操作只影响最新一条，展开后可逐条查看。'));
+      more.append(moreBody);
+      const actions = make('div', 'button-row');
+      const pinButton = actionButton(memory.pinned ? '取消永久' : '锁死永久记住', () => { void mutate('/memory/pin', { memory_id: memory.memory_id, pinned: !memory.pinned }, memory.pinned ? '已取消永久锁定。' : '已将这条记忆永久锁定。'); });
+      if (memory.pinned) pinButton.classList.add('pin-btn', 'is-pinned');
+      const forgetButton = actionButton('淡忘', () => { if (demo || window.confirm('确定淡忘这条记忆吗？此操作可能无法撤回。')) void mutate('/memory/forget', { memory_id: memory.memory_id }, '已淡忘这条记忆。'); });
+      forgetButton.classList.add('forget-btn');
+      actions.append(actionButton('编辑', () => openMemoryEditor(memory)), pinButton, forgetButton);
+      card.append(head, meta, life, more, actions);
       fragment.append(card);
     }
     if (!memories.length) fragment.append(make('p', 'empty-state', allMemories.length ? '没有匹配的记忆，试试其他生命周期或关键词。' : '还没有情绪记忆，值得记住的瞬间会慢慢积累。'));
@@ -812,7 +938,13 @@
     $('guide-note').textContent = note;
     $('judge-guide').hidden = demo || !note || (!missing && !unavailable && providers.length > 0 && storage.get(guideKey()) === 'later');
   }
-  $('guide-config').onclick = () => { $('judge-probe-card').scrollIntoView(); $('judge-provider-select').focus(); };
+  $('guide-config').onclick = () => {
+    selectTab(2);
+    requestAnimationFrame(() => {
+      $('judge-probe-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('judge-provider-select').focus({ preventScroll: true });
+    });
+  };
   $('guide-later').onclick = () => { storage.set(guideKey(),'later'); $('judge-guide').hidden = true; };
   async function refreshProviders() {
     if (demo || explicitDemo || connectedBase === null) {
@@ -930,7 +1062,8 @@
     const city = state.city_context || {};
     $('compact-weather').textContent = city.connected ? `${city.place || '地点未知'} · ${city.weather || (city.rain ? '雨' : '天气未知')}${city.is_sleeping ? ' · 休息中' : ''}` : '未连城市时钟';
     const preview = Array.from(String(state.subconscious_preview || ''));
-    $('compact-summary').textContent = preview.length ? (preview.length > 20 ? `${preview.slice(0, 19).join('')}…` : preview.join('')) : `${mood}，慢慢来就好。`;
+    $('compact-summary').textContent = preview.length ? (preview.length > 26 ? `${preview.slice(0, 25).join('')}…` : preview.join('')) : `${mood}，慢慢来就好。`;
+    $('compact-summary').title = preview.slice(0, 150).join('') || mood;
     $('subconscious-preview').textContent = preview.slice(0, 150).join('') || '暂无体感提示。';
     $('preview-count').textContent = `${Math.min(preview.length, 150)} / 150 字`;
     $('preview-count').title = preview.length > 150 ? '后端预览超过契约长度，已安全截取前 150 字。' : '按 Unicode 字符计数';
@@ -947,59 +1080,252 @@
     requestAnimationFrame(drawTrend);
   }
 
+  // 五轴趋势：平滑折线 + 末端数值标签 + 加粗 0 轴 + 基准虚线带；委屈/生气用虚线区分。
   function drawTrend() {
     if (!state || panels[0].hidden || $('widget-content').hidden) return;
     const canvas = $('trend-chart');
-    const width = canvas.clientWidth; const height = canvas.clientHeight;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
     if (!width || !height) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
     const context = canvas.getContext('2d');
     if (!context) { $('trend-description').textContent = '当前浏览器不支持 Canvas，请使用支持 Canvas 的浏览器查看趋势。'; return; }
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     context.clearRect(0, 0, width, height);
-    context.font = '11px "Microsoft YaHei", sans-serif';
-    const points = list(state.trend).map((point) => ({ ...point, timestamp: timeValue(point.at) })).filter((point) => Number.isFinite(point.timestamp)).sort((a, b) => a.timestamp - b.timestamp);
+    const points = list(state.trend)
+      .map((point) => ({ ...point, timestamp: timeValue(point.at) }))
+      .filter((point) => Number.isFinite(point.timestamp))
+      .sort((a, b) => a.timestamp - b.timestamp);
+    if (trendHoverIndex >= points.length) trendHoverIndex = -1;
     const active = series.filter((item) => visible.has(item.key));
     const hasNegative = points.some((point) => active.some((item) => typeof point[item.key] === 'number' && point[item.key] < 0));
     const low = hasNegative ? -100 : 0;
-    const left = 42; const right = width - 20; const top = 24; const bottom = height - 35;
-    const start = points[0]?.timestamp || Date.now(); const end = points[points.length - 1]?.timestamp || start;
+    const compact = width < 520;
+    const left = 44;
+    const right = width - (compact ? 46 : 86);
+    const top = 26;
+    const bottom = height - 34;
+    const start = points[0]?.timestamp || Date.now();
+    const end = points[points.length - 1]?.timestamp || start;
     const x = (timestamp) => end === start ? (left + right) / 2 : left + (timestamp - start) / (end - start) * (right - left);
     const y = (value) => bottom - (clamp(value, low, 100) - low) / (100 - low) * (bottom - top);
-    context.textAlign = 'right'; context.textBaseline = 'middle';
-    for (let value = low; value <= 100; value += hasNegative ? 50 : 25) {
-      const py = y(value); context.strokeStyle = '#e2e9df'; context.lineWidth = 1;
+    trendLayout = points.length ? { points, x, y, left, right, top, bottom, active } : null;
+
+    // 网格与纵轴刻度
+    context.font = '12px "Microsoft YaHei", sans-serif';
+    context.textAlign = 'right';
+    context.textBaseline = 'middle';
+    const step = hasNegative ? 50 : 25;
+    for (let value = low; value <= 100; value += step) {
+      const py = y(value);
+      context.strokeStyle = value === 0 ? '#c3cec6' : '#e7ece5';
+      context.lineWidth = 1;
       context.beginPath(); context.moveTo(left, py); context.lineTo(right, py); context.stroke();
-      context.fillStyle = '#708278'; context.fillText(String(value), left - 8, py);
+      context.fillStyle = '#5c6b63';
+      context.fillText(String(value), left - 8, py);
     }
-    context.fillStyle = '#708278'; context.textAlign = 'left'; context.fillText('数值', 7, 10);
+
+    // 基准虚线带（45～55）
+    const bandTop = y(55);
+    const bandBottom = y(45);
+    context.fillStyle = 'rgba(77, 124, 99, 0.06)';
+    context.fillRect(left, bandTop, right - left, bandBottom - bandTop);
+    context.save();
+    context.setLineDash([4, 4]);
+    context.strokeStyle = 'rgba(92, 107, 99, 0.5)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(left, bandTop); context.lineTo(right, bandTop);
+    context.moveTo(left, bandBottom); context.lineTo(right, bandBottom);
+    context.stroke();
+    context.restore();
+    context.fillStyle = '#7c8b82';
+    context.textAlign = 'right';
+    context.textBaseline = 'bottom';
+    context.fillText('基准带', right - 2, bandTop - 2);
+
+    // 加粗 0 轴
+    if (low <= 0 && 0 <= 100) {
+      const py = y(0);
+      context.strokeStyle = '#7c8b82';
+      context.lineWidth = 1.75;
+      context.beginPath(); context.moveTo(left, py); context.lineTo(right, py); context.stroke();
+    }
+    context.fillStyle = '#5c6b63';
+    context.textAlign = 'left';
+    context.textBaseline = 'middle';
+    context.fillText('数值', 6, 12);
+
     const ticks = width < 480 ? 3 : 5;
-    if (points.length) for (let i = 0; i < ticks; i++) {
-      const timestamp = start + (end - start) * i / (ticks - 1);
-      context.textAlign = i === 0 ? 'left' : i === ticks - 1 ? 'right' : 'center';
-      context.fillText(timeLabel(timestamp, true), left + (right - left) * i / (ticks - 1), bottom + 20);
+    if (points.length) {
+      for (let i = 0; i < ticks; i++) {
+        const timestamp = start + (end - start) * i / (ticks - 1);
+        context.textAlign = i === 0 ? 'left' : i === ticks - 1 ? 'right' : 'center';
+        context.fillStyle = '#5c6b63';
+        context.fillText(timeLabel(timestamp, true), left + (right - left) * i / (ticks - 1), bottom + 20);
+      }
     }
+
+    // 平滑折线（Catmull-Rom 转三次贝塞尔），断点处自然断开
+    const endLabels = [];
     for (const item of active) {
-      context.strokeStyle = item.color; context.fillStyle = item.color; context.lineWidth = 2;
-      context.beginPath(); let begun = false;
+      context.strokeStyle = item.color;
+      context.lineWidth = 2.2;
+      context.lineJoin = 'round';
+      context.lineCap = 'round';
+      context.setLineDash(item.dash ? [6, 5] : []);
+      let segment = [];
+      const flush = () => {
+        if (!segment.length) return;
+        if (segment.length === 1) {
+          context.beginPath();
+          context.arc(segment[0].x, segment[0].y, 2.5, 0, Math.PI * 2);
+          context.fillStyle = item.color;
+          context.fill();
+        } else {
+          context.beginPath();
+          context.moveTo(segment[0].x, segment[0].y);
+          for (let i = 0; i < segment.length - 1; i++) {
+            const p0 = segment[i - 1] || segment[i];
+            const p1 = segment[i];
+            const p2 = segment[i + 1];
+            const p3 = segment[i + 2] || p2;
+            const c1x = p1.x + (p2.x - p0.x) / 6;
+            const c1y = clamp(p1.y + (p2.y - p0.y) / 6, top - 4, bottom + 4);
+            const c2x = p2.x - (p3.x - p1.x) / 6;
+            const c2y = clamp(p2.y - (p3.y - p1.y) / 6, top - 4, bottom + 4);
+            context.bezierCurveTo(c1x, c1y, c2x, c2y, p2.x, p2.y);
+          }
+          context.stroke();
+        }
+        endLabels.push({ item, ...segment[segment.length - 1] });
+        segment = [];
+      };
       for (const point of points) {
         const value = point[item.key];
-        if (typeof value !== 'number' || !Number.isFinite(value)) { begun = false; continue; }
-        if (!begun) { context.moveTo(x(point.timestamp), y(value)); begun = true; }
-        else context.lineTo(x(point.timestamp), y(value));
+        if (typeof value !== 'number' || !Number.isFinite(value)) { flush(); continue; }
+        segment.push({ x: x(point.timestamp), y: y(value), value });
       }
-      context.stroke();
-      for (const point of points) {
-        const value = point[item.key];
+      flush();
+    }
+    context.setLineDash([]);
+
+    // 末端数值标签：按 y 排序后错开，避免互相覆盖
+    context.font = '600 12px "Microsoft YaHei", sans-serif';
+    context.textBaseline = 'middle';
+    const placed = endLabels.sort((a, b) => a.y - b.y);
+    const gap = 15;
+    for (let i = 1; i < placed.length; i++) {
+      if (placed[i].y - placed[i - 1].y < gap) placed[i].y = placed[i - 1].y + gap;
+    }
+    const overflow = placed.length ? placed[placed.length - 1].y - (bottom - 2) : 0;
+    if (overflow > 0) for (const entry of placed) entry.y -= overflow;
+    const underflow = placed.length ? (top + 2) - placed[0].y : 0;
+    if (underflow > 0) for (const entry of placed) entry.y += underflow;
+    for (const entry of placed) {
+      const text = compact ? fmt(entry.value) : `${entry.item.label} ${fmt(entry.value)}`;
+      const textWidth = context.measureText(text).width;
+      let lx = entry.x + 8;
+      let align = 'left';
+      if (lx + textWidth > width - 2) { lx = entry.x - 8; align = 'right'; }
+      context.textAlign = align;
+      context.lineWidth = 3;
+      context.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      context.strokeText(text, lx, entry.y);
+      context.fillStyle = entry.item.color;
+      context.fillText(text, lx, entry.y);
+    }
+
+    // 悬停十字线与各轴读数点
+    const hoverPoint = trendHoverIndex >= 0 ? points[trendHoverIndex] : null;
+    if (hoverPoint) {
+      const hx = x(hoverPoint.timestamp);
+      context.save();
+      context.strokeStyle = 'rgba(31, 42, 36, 0.35)';
+      context.lineWidth = 1;
+      context.setLineDash([3, 3]);
+      context.beginPath(); context.moveTo(hx, top - 6); context.lineTo(hx, bottom + 4); context.stroke();
+      context.restore();
+      for (const item of active) {
+        const value = hoverPoint[item.key];
         if (typeof value !== 'number' || !Number.isFinite(value)) continue;
-        context.beginPath(); context.arc(x(point.timestamp), y(value), 2.5, 0, Math.PI * 2); context.fill();
+        context.beginPath();
+        context.arc(hx, y(value), 4.5, 0, Math.PI * 2);
+        context.fillStyle = '#ffffff';
+        context.fill();
+        context.lineWidth = 2.5;
+        context.strokeStyle = item.color;
+        context.stroke();
       }
     }
+
     const last = points[points.length - 1];
-    const description = !points.length ? '暂无历史数据，情绪变化后会在此显示。' : !active.length ? '所有曲线已隐藏，请勾选上方图例。' : `共 ${points.length} 个时间点；最新：${active.map((item) => `${item.label} ${fmt(last[item.key])}`).join('、')}。数值范围 0～100。`;
-    $('trend-description').textContent = description; canvas.setAttribute('aria-label', description);
-    if (!points.length || !active.length) { context.fillStyle = '#708278'; context.textAlign = 'center'; context.fillText(!points.length ? '暂无趋势数据' : '请勾选要显示的曲线', width / 2, height / 2); }
+    const description = !points.length ? '暂无历史数据，情绪变化后会在此显示。' : !active.length ? '所有曲线已隐藏，请点亮上方图例。' : `共 ${points.length} 个时间点；最新：${active.map((item) => `${item.label} ${fmt(last[item.key])}`).join('、')}。数值范围 0～100。`;
+    $('trend-description').textContent = description;
+    canvas.setAttribute('aria-label', description);
+    if (!points.length || !active.length) {
+      context.fillStyle = '#5c6b63';
+      context.font = '13px "Microsoft YaHei", sans-serif';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillText(!points.length ? '暂无趋势数据' : '请点亮要显示的曲线', width / 2, height / 2);
+    }
+    updateTrendTooltip();
+  }
+
+  function updateTrendTooltip() {
+    const tip = $('trend-tooltip');
+    const layout = trendLayout;
+    if (!layout || trendHoverIndex < 0 || trendHoverIndex >= layout.points.length || !layout.active.length) {
+      tip.hidden = true;
+      return;
+    }
+    const point = layout.points[trendHoverIndex];
+    const rows = layout.active.map((item) => {
+      const value = point[item.key];
+      const row = make('div', 'tt-row');
+      const swatch = make('span', `tt-swatch${item.dash ? ' is-dashed' : ''}`);
+      swatch.style.setProperty('--c', item.color);
+      row.append(
+        swatch,
+        make('span', 'tt-label', item.label),
+        make('span', 'tt-value', typeof value === 'number' && Number.isFinite(value) ? fmt(value) : '—')
+      );
+      return row;
+    });
+    tip.replaceChildren(make('div', 'tt-time', timeLabel(point.timestamp)), ...rows);
+    tip.hidden = false;
+    const wrap = $('trend-wrap');
+    const hx = layout.x(point.timestamp);
+    const tipWidth = tip.offsetWidth;
+    const tipHeight = tip.offsetHeight;
+    let left = hx + 14;
+    if (left + tipWidth > wrap.clientWidth - 4) left = hx - tipWidth - 14;
+    left = clamp(left, 4, Math.max(4, wrap.clientWidth - tipWidth - 4));
+    const top = clamp(layout.top, 4, Math.max(4, wrap.clientHeight - tipHeight - 4));
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function trendPointer(event) {
+    if (!trendLayout) return;
+    const rect = $('trend-chart').getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const { points, x, left, right } = trendLayout;
+    if (px < left - 14 || px > right + 14) {
+      if (trendHoverIndex !== -1) { trendHoverIndex = -1; drawTrend(); }
+      return;
+    }
+    let best = 0;
+    let bestDistance = Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const distance = Math.abs(x(points[i].timestamp) - px);
+      if (distance < bestDistance) { bestDistance = distance; best = i; }
+    }
+    trendHoverIndex = best;
+    drawTrend();
   }
 
   function setCollapsed(collapsed) {
@@ -1007,30 +1333,56 @@
     $('widget-content').hidden = collapsed;
     $('toggle-window').textContent = collapsed ? '展开小窗' : '收起成一条';
     $('toggle-window').setAttribute('aria-expanded', String(!collapsed));
+    if (collapsed) $('conn-menu').open = false;
     storage.set('collapsed', String(collapsed));
     if (!collapsed) requestAnimationFrame(drawTrend);
   }
 
   function selectTab(index, focus = false) {
     tabIndex = index;
-    tabs.forEach((tab, i) => { tab.setAttribute('aria-selected', String(i === index)); tab.classList.toggle('is-active', i === index); tab.tabIndex = i === index ? 0 : -1; panels[i].hidden = i !== index; });
+    tabs.forEach((tab, i) => {
+      tab.setAttribute('aria-selected', String(i === index));
+      tab.classList.toggle('is-active', i === index);
+      tab.tabIndex = i === index ? 0 : -1;
+      panels[i].hidden = i !== index;
+    });
     if (focus) tabs[index].focus();
-    if (index === 0) requestAnimationFrame(drawTrend);
+    if (index === 0) {
+      requestAnimationFrame(drawTrend);
+    } else {
+      trendHoverIndex = -1;
+      $('trend-tooltip').hidden = true;
+    }
   }
 
   tabs.forEach((tab, index) => {
     tab.addEventListener('click', () => selectTab(index));
     tab.addEventListener('keydown', (event) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault(); selectTab(event.key === 'Home' ? 0 : event.key === 'End' ? 1 : (tabIndex + 1) % 2, true);
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? tabs.length - 1
+          : event.key === 'ArrowRight' ? (tabIndex + 1) % tabs.length
+            : (tabIndex - 1 + tabs.length) % tabs.length;
+      selectTab(next, true);
     });
   });
+  // 图例改为可点击显隐的彩色胶囊。
   for (const item of series) {
-    const label = make('label', 'trend-toggle');
-    const checkbox = make('input'); checkbox.type = 'checkbox'; checkbox.checked = true;
-    const swatch = make('span', 'line-swatch'); swatch.style.backgroundColor = item.color;
-    checkbox.addEventListener('change', () => { if (checkbox.checked) visible.add(item.key); else visible.delete(item.key); drawTrend(); });
-    label.append(checkbox, swatch, document.createTextNode(item.label)); $('trend-controls').append(label);
+    const pill = make('button', 'legend-pill');
+    pill.type = 'button';
+    pill.dataset.series = item.key;
+    pill.setAttribute('aria-pressed', 'true');
+    pill.style.setProperty('--c', item.color);
+    pill.title = item.dash ? `${item.label}（虚线）` : item.label;
+    const swatch = make('span', `legend-swatch${item.dash ? ' is-dashed' : ''}`);
+    pill.append(swatch, document.createTextNode(item.label));
+    pill.addEventListener('click', () => {
+      if (visible.has(item.key)) visible.delete(item.key); else visible.add(item.key);
+      pill.setAttribute('aria-pressed', String(visible.has(item.key)));
+      drawTrend();
+    });
+    $('trend-controls').append(pill);
   }
   for (const [key, label] of memoryFilters) {
     const button = make('button', 'memory-filter', label);
@@ -1081,6 +1433,62 @@
     });
   });
   $('run-judge-test').addEventListener('click', () => { void runJudgeTest(); });
+  $('health-toggle').addEventListener('click', () => {
+    const more = $('health-more');
+    const open = more.hidden;
+    more.hidden = !open;
+    $('health-toggle').setAttribute('aria-expanded', String(open));
+    $('health-toggle').textContent = open ? '收起 ▴' : '详情 ▾';
+  });
+  $('judge-more').addEventListener('click', () => {
+    logLimit += 10;
+    if (state) renderLogs();
+  });
+  $('copy-preview').addEventListener('click', async () => {
+    const text = $('subconscious-preview').textContent || '';
+    const button = $('copy-preview');
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch { copied = false; }
+    if (!copied) {
+      const area = make('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      area.style.pointerEvents = 'none';
+      document.body.append(area);
+      area.select();
+      try { copied = document.execCommand('copy'); } catch { copied = false; }
+      area.remove();
+    }
+    button.textContent = copied ? '已复制 ✓' : '复制失败';
+    status(copied ? '已复制当前体感注入预览。' : '复制失败，请手动选择文字复制。', !copied);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { button.textContent = '复制'; }, 1800);
+  });
+  document.addEventListener('pointerdown', (event) => {
+    const menu = $('conn-menu');
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && $('conn-menu').open) {
+      $('conn-menu').open = false;
+      $('conn-menu').querySelector('summary').focus();
+    }
+  });
+  const trendCanvas = $('trend-chart');
+  trendCanvas.addEventListener('pointermove', trendPointer);
+  trendCanvas.addEventListener('pointerdown', trendPointer);
+  const clearTrendHover = () => {
+    if (trendHoverIndex !== -1) { trendHoverIndex = -1; drawTrend(); }
+  };
+  trendCanvas.addEventListener('pointerleave', clearTrendHover);
+  trendCanvas.addEventListener('pointercancel', clearTrendHover);
   $('toggle-add-memory').addEventListener('click', () => { if (!$('memory-editor').hidden && editingMemoryId === null) closeMemoryEditor(); else openMemoryEditor(); });
   $('cancel-memory-editor').addEventListener('click', closeMemoryEditor);
   $('export-memories').addEventListener('click', exportMemories);

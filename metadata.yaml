@@ -1,8 +1,8 @@
 name: astrbot_plugin_emotion_memory
 display_name: AI 伙伴情绪与长短记忆中枢
-desc: 六轴情绪、分人信任与衰减记忆（v1.6.1 补齐 /mood_prompt_hint 角色标识，全面适配城市生活 5.2.0 迷你酒馆与跑团桌情绪反馈、主备判分、情境记忆标签与睡眠状态联动）。
+desc: 情绪与记忆 1.6.2：Tier B 情绪与记忆控制台全新视觉与信息层级升级，全面适配城市生活 5.3.0。保留角色标识修复、六轴情绪、分人信任、衰减记忆、主备判分与睡眠状态联动。
 author: QAQ
-version: 1.6.1
+version: 1.6.2
 repo: https://github.com/lQAQl1230/astrbot_plugin_emotion_memory
 views:
   - name: emotion_panel
