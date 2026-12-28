@@ -20,7 +20,34 @@ AXES_SPEC = {
 TRUST_SPEC = dict(default=60., min_base=40., max_base=80.)
 TIER_DELTAS = {"low": 4., "mid": 9., "high": 16.}
 TTL_HOURS = {"low": 24, "mid": 72, "high": 336}
+MEDIA_TAGS = {
+    "music": dict(label="音乐同听", icon="🎧", ttl_scale=1.0, stable=False),
+    "reading": dict(label="自主阅读", icon="📖", ttl_scale=1.0, stable=False),
+    "video": dict(label="单人观影", icon="🎬", ttl_scale=1.0, stable=False),
+    "watch_party": dict(label="共同观影", icon="🍿", ttl_scale=1.0, stable=False),
+    "virtual_qq": dict(label="虚拟QQ", icon="💬", ttl_scale=1.0, stable=False),
+    "starpost": dict(label="星邮", icon="💌", ttl_scale=1.0, stable=False),
+    "writing": dict(label="专栏创作", icon="✍️", ttl_scale=1.0, stable=False),
+}
+
+MEDIA_EVENTS = {
+    "digital_listening": "music",
+    "digital_reading": "reading",
+    "video": "video",
+    "video_review": "video",
+    "digital_video": "video",
+    "digital_watch_party": "watch_party",
+    "watch_party": "watch_party",
+    "digital_circle": "virtual_qq",
+    "digital_qq": "virtual_qq",
+    "virtual_qq": "virtual_qq",
+    "starpost": "starpost",
+    "digital_starpost": "starpost",
+    "digital_revision": "writing",
+    "digital_review": "writing",
+}
 LIFE_TAGS = {
+    **MEDIA_TAGS,
     "chat": {"label": "日常对话", "icon": "💬", "ttl_scale": 1.0, "stable": False},
     "shop": {"label": "熟客小店", "icon": "⭐", "ttl_scale": 3.0, "stable": True},
     "wardrobe": {"label": "穿搭偏好", "icon": "👗", "ttl_scale": 3.0, "stable": True},
@@ -41,6 +68,10 @@ def infer_life_tag(event_type: str = "", reason: str = "", note: str = "", expli
     tag = str(explicit_tag or "").strip().lower()
     if tag in LIFE_TAGS:
         return tag
+    if et in MEDIA_EVENTS:
+        if et == "video" and reason.startswith("和伙伴一起看了一小段视频"):
+            return "watch_party"
+        return MEDIA_EVENTS[et]
     if et.startswith("trpg"):
         return "trpg_lesson"
     if et in ("coop_game", "game_store", "game_lobby", "family_share", "game"):

@@ -687,7 +687,7 @@
   
       const normalizedNote = canFold ? row.note.replace(/\s+/g, ' ').trim() : '';
       const key = canFold
-        ? JSON.stringify([normalizedNote, row.axis, row.direction, row.life_tag])
+        ? JSON.stringify([normalizedNote, row.axis, row.direction, row.life_tag, row.review_source || ""])
         : null;
   
       if (normalizedNote && seen.has(key)) {

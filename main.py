@@ -25,7 +25,7 @@ _NAME = "astrbot_plugin_emotion_memory"
 _COLLECTED = f"{_NAME}.collected"
 
 
-@register(_NAME, "QAQ", "AI 伙伴情绪与长短记忆中枢（v1.6.1 适配城市生活 5.2 迷你酒馆/跑团桌反馈、开黑/模拟投资/外卖心愿与睡眠联动）", "1.6.1", "")
+@register(_NAME, "QAQ", "情绪与记忆 · 数字生活分类、跨日记忆和娱乐偏好", "1.7.0-beta.1", "")
 class EmotionMemoryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None) -> None:
         super().__init__(context, config)
