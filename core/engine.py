@@ -9,7 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from .models import (
-    AXES_SPEC, JUDGEMENT_TARGETS, LIFE_TAGS, TIER_DELTAS, TRUST_SPEC, TTL_HOURS,
+    AXES_SPEC, JUDGEMENT_TARGETS, LIFE_TAGS, MEDIA_TAGS, TIER_DELTAS, TRUST_SPEC, TTL_HOURS,
     EmotionMemoryItem, JudgeLogEntry, SpeakerRelation, TrendPoint,
     axis_direction_for_tag, clamp, emotion_tag_for, infer_life_tag,
 )
@@ -109,6 +109,7 @@ class EmotionEngine:
             self.comfort = {}
         self.inbox = saved.get("judge_inbox", {})
         self.queue_stats = saved.get("queue_stats", {})
+        self.experiences = saved.get("experiences", {})
         self.occurrences = saved.get("occurrences", {})
         self.judge_logs = saved.get("judge_logs", [])[-80:]
         self.trend = saved.get("trend", [])[-120:]
@@ -186,6 +187,7 @@ class EmotionEngine:
                 "trend": self.trend, "proactive": self.proactive,
                 "health_buckets": self.health_buckets, "judge_inbox": self.inbox, "queue_stats": self.queue_stats,
                 "comfort": self.comfort,
+                "experiences": {m.id: self.experiences[m.id] for m in self.memories if m.id in self.experiences},
                 "occurrences": {m.id: self.occurrences[m.id] for m in self.memories if m.id in self.occurrences},
             })
 
@@ -288,6 +290,7 @@ class EmotionEngine:
         active = [item for item in self.memories if self._active(item, now)]
         if len(active) != len(self.memories):
             self.memories = active
+            self.experiences = {m.id: self.experiences[m.id] for m in active if m.id in self.experiences}
             self.occurrences = {m.id: self.occurrences[m.id] for m in active if m.id in self.occurrences}
             self._revision += 1
 
@@ -503,29 +506,48 @@ class EmotionEngine:
                 return {"applied": {}, "skipped": True}
             self._drift(stamp)
             before = dict(self.axes)
-            review = ""
-            if event_type in ("video","video_review") and isinstance(excerpt,str):
-                match = re.fullmatch(r"review:[0-9a-f]{64}",excerpt)
-                if match and memory_note.strip():
-                    review = excerpt
-                    for item in reversed(self.memories):
-                        if (item.speaker_id==CITY_LIFE_SPEAKER_ID and not item.pinned
-                            and item.review_source==review and item.note==memory_note.strip()[:120]
-                            and datetime.fromtimestamp(item.created_at).date()==datetime.fromtimestamp(stamp).date()):
-                            self.occurrences[item.id]=self.occurrences.get(item.id,1)+1
-                            self.save()
-                            return {"applied":{},"changes":[],"merged":True,"occurrences":self.occurrences[item.id]}
-            note_key = meet_key(event_type, (memory_note or reason or "").strip()[:120], stamp, reason)
+            review = excerpt if (event_type in ("video", "video_review") and isinstance(excerpt,str)
+                                 and re.fullmatch(r"review:[0-9a-f]{64}", excerpt)) else ""
+            resolved_tag = infer_life_tag(event_type, reason, str(memory_note or "").strip() or excerpt, life_tag)
+            media = resolved_tag in MEDIA_TAGS
+            if media:
+                note = canonical((memory_note.strip() or reason or event_type)[:120])
+                signal = sorted((d.get("axis"), d.get("dir")) for d in deltas if d.get("axis") in AXES_SPEC and d.get("dir") in ("up","down"))
+                key = [event_type, [list(x) for x in signal]]
+                for item in reversed(self.memories):
+                    stats = self.experiences.get(item.id)
+                    if (item.speaker_id != CITY_LIFE_SPEAKER_ID or item.pinned or not note or
+                            item.review_source != review or canonical(item.note) != note):
+                        continue
+                    if not stats:
+                        # Preserve same-day replay protection for pre-1.7 video reviews.
+                        if not (review and item.life_tag == "chat" and
+                                datetime.fromtimestamp(item.created_at).date() == datetime.fromtimestamp(stamp).date()):
+                            continue
+                    elif item.life_tag != resolved_tag or stats["key"] != key:
+                        continue
+                    self.occurrences[item.id] = self.occurrences.get(item.id, 1) + 1
+                    if stats and stamp - stats["last"] >= 6*3600 and (
+                            datetime.fromtimestamp(stamp).date() > datetime.fromtimestamp(stats["last"]).date()):
+                        stats["last"] = stamp
+                        stats["days"] = min(3, stats["days"] + 1)
+                        target = "high" if stats["days"] >= 3 or any(d.get("tier") in ("mid","high") for d in deltas) else "mid"
+                        if TTL_HOURS[target] > TTL_HOURS[item.tier]:
+                            item.tier = target
+                            item.ttl_hours = max(item.ttl_hours, TTL_HOURS[target])
+                    self._revision += 1
+                    self.save()
+                    return {"applied": {}, "changes": [], "merged": True, "occurrences": self.occurrences[item.id]}
+            note_key = "" if media else meet_key(event_type, (memory_note or reason or "").strip()[:120], stamp, reason)
             if note_key:
                 for item in reversed(self.memories):
-                    if item.speaker_id != CITY_LIFE_SPEAKER_ID:
+                    if item.life_tag in MEDIA_TAGS or item.speaker_id != CITY_LIFE_SPEAKER_ID:
                         continue
                     if meet_key(event_type, item.note, item.created_at, item.reason) == note_key:
                         self.occurrences[item.id] = self.occurrences.get(item.id, 1) + 1
                         self.save()
                         return {"applied": {}, "changes": [], "merged": True,
                                 "occurrences": self.occurrences[item.id]}
-            resolved_tag = infer_life_tag(event_type, reason, str(memory_note or "").strip() or excerpt, life_tag)
             city_scale = self.settings["city_emotion_impact_scale"]
             delta_scale = city_scale or self.settings["emotion_impact_scale"]
             applied = {}
@@ -584,6 +606,8 @@ class EmotionEngine:
             note = str(memory_note or "").strip()
             tag_meta = LIFE_TAGS.get(resolved_tag, LIFE_TAGS["chat"])
             scaled_ttl = float(TTL_HOURS[tier]) * float(tag_meta["ttl_scale"])
+            if media and tier == "low":
+                scaled_ttl = 36.0
             if resolved_tag == "paper_market":
                 tier = "low"
                 scaled_ttl = min(12.0, scaled_ttl)
@@ -604,6 +628,8 @@ class EmotionEngine:
                     initial_ttl_hours=scaled_ttl,
                     life_tag=resolved_tag,review_source=review,
                 ))
+                if media:
+                    self.experiences[self.memories[-1].id] = {"key":key, "last":stamp, "days":1}
             self._log(JudgeLogEntry(
                 stamp, CITY_LIFE_SPEAKER_ID, (reason or event_type)[:40], applied,
                 soothing, any(change["fused"] for change in changes),
@@ -739,7 +765,11 @@ class EmotionEngine:
             if data["occurrences"] > 1:
                 retention_reason += f" · 发生 {data['occurrences']} 次"
             if item.recall_count:
+                extended = round(max(0., item.ttl_hours - max(item.initial_ttl_hours, TTL_HOURS[item.tier] if item.id in self.experiences else 0)),1)
                 retention_reason += f" · 话题唤回 {item.recall_count} 次（+{extended:.1f}h）"
+        stats = self.experiences.get(item.id)
+        if stats and not item.pinned and stats["days"] > 1:
+            retention_reason += f" · 跨 {stats['days']} 天 · 保留 {item.ttl_hours:g}h"
         tag_key = item.life_tag if isinstance(item.life_tag, str) and item.life_tag in LIFE_TAGS else "chat"
         tag_meta = LIFE_TAGS[tag_key]
         data.update({
@@ -994,7 +1024,13 @@ class EmotionEngine:
                     updated.ttl_hours = updated.initial_ttl_hours = float(TTL_HOURS[tier])
             memories = self.memories.copy()
             memories[index] = updated
-            self._save_memories(memories)
+            stats = self.experiences.pop(memory_id, None)
+            try:
+                self._save_memories(memories)
+            except Exception:
+                if stats:
+                    self.experiences[memory_id] = stats
+                raise
 
     def clear_memories(self, speaker_id: str = "", include_pinned: bool = False) -> int:
         """按说话人清空记忆，默认保留永久珍藏。"""
@@ -1061,6 +1097,22 @@ class EmotionEngine:
             return ""
         return "，有点想" + self._rituals[max(scores, key=scores.get)]
 
+    def _media_preference(self, now):
+        scores = Counter()
+        for item in self.memories:
+            if item.life_tag not in (
+                "music", "reading", "video", "watch_party", "writing",
+                "companion", "game_companion", "creating",
+            ) or not self._active(item, now):
+                continue
+            if item.speaker_id != CITY_LIFE_SPEAKER_ID or item.axis not in ("valence","calmness") or not item.direction:
+                continue
+            stats = self.experiences.get(item.id)
+            if not stats or not 0 <= now-stats["last"] <= 14*86400:
+                continue
+            scores[item.life_tag] += stats["days"] * (1 if item.direction=="up" else -1)
+        return [MEDIA_TAGS[k]["label"] for k,n in scores.most_common(2) if n>=2]
+
     def get_mood_prompt_hint(self) -> dict:
         with self.lock:
             resolved_cid = self.character_id
@@ -1069,6 +1121,7 @@ class EmotionEngine:
                     "ok": True,
                     "character_id": resolved_cid,
                     "enabled": False,
+                    "version": "1.7.0",
                     "hint": "",
                     "mood_tags": [],
                     "tendency": "balanced",
@@ -1112,14 +1165,18 @@ class EmotionEngine:
             else:
                 comfy_tags = ""
 
+            favorites = self._media_preference(time()) if self.settings["enable_memory_recall"] else []
+            preference = ("。近期偏好" + "、".join(favorites)) if favorites else ""
             return {
                 "ok": True,
                 "character_id": resolved_cid,
                 "enabled": True,
-                "hint": mood + self._comfort_hint(),
+                "hint": mood + self._comfort_hint() + preference,
+                "version": "1.7.0",
+                "media_preferences": favorites,
                 "mood_tags": tags,
                 "tendency": tendency,
-                "tendency_note": tendency_note,
+                "tendency_note": tendency_note + preference,
                 "comfy_tags": comfy_tags,
                 "axes": {k: round(v, 1) for k, v in self.axes.items()},
             }

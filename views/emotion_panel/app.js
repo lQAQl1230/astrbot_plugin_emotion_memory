@@ -66,7 +66,7 @@
     mid: { label: '中期挂念', hours: 72 },
     low: { label: '瞬时印象', hours: 24 }
   };
-  const memoryFilters = [['all', '全部'], ['pinned', '永久珍藏'], ['high', '深刻印记 (14天)'], ['mid', '中期挂念 (3天)'], ['low', '瞬时印象 (1天)']];
+  const memoryFilters = [['all', '全部'], ['pinned', '永久珍藏'], ['high', '深刻印记 (14天)'], ['mid', '中期挂念 (3天)'], ['low', '瞬时印象']];
   const tabs = [$('now-tab'), $('origin-tab'), $('settings-tab')];
   const panels = [$('tab-now'), $('tab-origin'), $('tab-settings')];
 
@@ -687,7 +687,7 @@
   
       const normalizedNote = canFold ? row.note.replace(/\s+/g, ' ').trim() : '';
       const key = canFold
-        ? JSON.stringify([normalizedNote, row.axis, row.direction, row.life_tag])
+        ? JSON.stringify([normalizedNote, row.axis, row.direction, row.life_tag, row.review_source || ""])
         : null;
   
       if (normalizedNote && seen.has(key)) {
@@ -746,7 +746,7 @@
       $('memory-filters').append(tagBar);
     }
     if (tagBar) {
-      if (avail.length > 1) {
+      if (avail.some(t => t.tag !== 'chat')) {
         tagBar.hidden = false;
         const chips = [
           make('button', `chip-btn${lifeTagFilter === 'all' ? ' is-active' : ''}`, `全部来源 · ${allMemories.length}`),
